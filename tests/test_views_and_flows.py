@@ -103,6 +103,7 @@ def test_blind_mode_hides_platform_and_rating_until_resolution(
     html = resp.content.decode("utf-8")
     assert "Blind Mode" in html
     assert "CF 1750" not in html
+    assert "1750" not in html  # Must not leak raw/normalized rating even in data-* attributes!
 
     import re
 
@@ -224,13 +225,128 @@ def test_pack_builder_requires_passphrase_and_published_pack_is_public(
     assert pack_match is not None
     pack_code = pack_match.group(1)
 
-    # Public Pack Runner opens with zero passphrase!
+    # Public Pack Runner opens with zero passphrase and supports local state restore!
     runner = client.get(f"/pack/{pack_code}")
     assert runner.status_code == 200
     runner_html = runner.content.decode("utf-8")
     assert "Club Night" in runner_html
     assert "Puzzle 1 of 2" in runner_html
     assert "Blind Mode" in runner_html
+    assert 'data-shared-puzzle="1"' in runner_html
+
+
+def test_health_check_executes_select_1_and_returns_ok(client, db):
+    resp = client.get("/health/")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
+
+
+def test_attempt_endpoint_nat_40_students_pass_while_single_client_gets_429(
+    client, db, settings, make_source_problem, override_fake_provider, monkeypatch
+):
+    from django.test import Client
+    from trainer.throttling import SlidingWindowLimiter
+
+    settings.CLIENT_AI_LIMIT_PER_MIN = 3
+    settings.IP_AI_LIMIT_PER_MIN = 240
+    limiter = SlidingWindowLimiter(clock=lambda: 1000.0)
+    monkeypatch.setattr("trainer.throttling._DEFAULT_LIMITER", limiter)
+
+    make_source_problem(external_id="cf:1550N", raw_difficulty=1550, normalized_difficulty=1550)
+    override_fake_provider(FakeLLMProvider())
+    next_resp = client.post("/api/puzzles/next", {"mode": "practice", "band": "all"})
+    import re
+
+    puzzle_id = re.search(r'data-puzzle-id="([a-z0-9]{8})"', next_resp.content.decode()).group(1)
+
+    # 40 distinct school Wi-Fi students behind one NAT IP each succeed
+    for i in range(40):
+        c = Client()
+        c.cookies["cp_client_id"] = f"school-student-token-{i:02d}"
+        r = c.post(
+            f"/api/puzzles/{puzzle_id}/attempt",
+            {"attempt_number": "1", "answer": "dp idea", "history": "[]"},
+            HTTP_X_FORWARDED_FOR="203.0.113.55",
+        )
+        assert r.status_code == 200
+
+    # A single client spamming past per-client cap gets HTTP 429 and preserves draft!
+    spammer = Client()
+    spammer.cookies["cp_client_id"] = "spammer-client-token-01"
+    for _ in range(3):
+        r = spammer.post(
+            f"/api/puzzles/{puzzle_id}/attempt",
+            {"attempt_number": "1", "answer": "spam", "history": "[]"},
+            HTTP_X_FORWARDED_FOR="203.0.113.55",
+        )
+        assert r.status_code == 200
+
+    blocked = spammer.post(
+        f"/api/puzzles/{puzzle_id}/attempt",
+        {"attempt_number": "1", "answer": "preserve-my-draft-on-429", "history": "[]"},
+        HTTP_X_FORWARDED_FOR="203.0.113.55",
+    )
+    assert blocked.status_code == 429
+    assert "preserve-my-draft-on-429" in blocked.content.decode("utf-8")
+
+
+def test_failed_pack_swap_preserves_existing_preview_and_publish_form(
+    client, db, settings, make_source_problem, override_fake_provider
+):
+    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    # Only 2 eligible problems exist -> preview(2) uses both, so Swap has no spare problem!
+    make_source_problem(external_id="cf:1410A", raw_difficulty=1400, normalized_difficulty=1400)
+    make_source_problem(external_id="cf:1410B", raw_difficulty=1400, normalized_difficulty=1400)
+    override_fake_provider(FakeLLMProvider())
+
+    preview = client.post(
+        "/api/packs/preview",
+        {"band": "all", "platform": "both", "count": "2", "title": "Two Only"},
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert preview.status_code == 200
+    import re
+
+    pub_html = preview.content.decode("utf-8").split('id="pack-publish-form"', 1)[1]
+    ids = re.findall(r'name="puzzle_ids"\s+value="([a-z0-9]{8})"', pub_html)
+    assert len(ids) == 2
+
+    swap_resp = client.post(
+        "/api/packs/swap",
+        {
+            "title": "Two Only",
+            "slot_index": "0",
+            "band": "all",
+            "platform": "both",
+            "puzzle_ids": ids,
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert swap_resp.status_code == 200
+    html = swap_resp.content.decode("utf-8")
+    # Must show swap error banner AND preserve the existing preview + publish form!
+    assert "Swap failed" in html
+    assert 'id="pack-publish-form"' in html
+    for pid in ids:
+        assert f'value="{pid}"' in html
+
+
+def test_frontend_js_pins_htmx_parameters_before_swap_hint_sync_and_clamped_elo():
+    from pathlib import Path
+
+    js = (
+        Path(__file__).resolve().parent.parent
+        / "trainer"
+        / "static"
+        / "trainer"
+        / "js"
+        / "app.js"
+    ).read_text(encoding="utf-8")
+    assert "evt.detail.parameters" in js
+    assert "htmx:beforeSwap" in js
+    assert "const prev = state.rating;" in js
+    assert "data-turn-attempt" in js
+    assert "filter-topic" in js
 
 
 def test_pwa_manifest_and_service_worker_served_with_correct_content_types(client):

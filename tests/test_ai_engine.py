@@ -171,6 +171,29 @@ def test_gemini_provider_raises_rate_limit_error_when_both_models_429():
         provider.generate_structured("prompt", "sys", CoachReplySchema)
 
 
+def test_gemini_provider_passes_timeout_and_retries_on_empty_output():
+    valid_reply = json.dumps(
+        {
+            "status": "solved",
+            "feedback": "Clean O(N) transition!",
+            "missed_aspect": "none",
+        }
+    )
+    client = _ScriptedInteractionsClient(["", valid_reply])
+    provider = GeminiProvider(
+        api_key="test-key",
+        primary_model="gemini-3.8-flash",
+        fallback_model="gemini-3.5-flash-lite",
+        timeout=27.5,
+        client=client,
+        sleep_fn=lambda _: None,
+    )
+    reply = provider.generate_structured("prompt", "sys", CoachReplySchema)
+    assert reply.status == "solved"
+    assert len(client.calls) == 2
+    assert all(call["timeout"] == 27.5 for call in client.calls)
+
+
 def test_prompts_require_grounded_brief_cpp_only_and_accept_valid_alternatives(
     db, make_source_problem
 ):

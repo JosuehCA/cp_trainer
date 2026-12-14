@@ -73,7 +73,7 @@ def test_parse_atcoder_code_contests_row_joins_kenkoooo_and_extracts_cpp_solutio
         "abc250_d": {"difficulty": 650},
     }
     row = {
-        "source": 1,  # AtCoder in deepmind/code_contests
+        "source": 5,  # AtCoder in deepmind/code_contests (1=CodeChef, 5=AtCoder)
         "name": "abc250_d. 250-like Number",
         "description": "Problem Statement\nCount positive integers k <= N of the form p * q^3 where p < q are primes.\nConstraints\n1 <= N <= 10^18",
         "solutions": {
@@ -101,11 +101,20 @@ def test_parse_atcoder_row_rejects_japanese_only_or_missing_cpp_or_missing_diffi
     }
     kenkoooo_models = {"abc250_d": {"difficulty": 650}}
     valid = {
-        "source": 1,
+        "source": 5,
         "name": "abc250_d",
         "description": "Count integers up to N satisfying the rule.",
         "solutions": {"language": [2], "solution": ["int main(){return 0;}"]},
     }
+    # CodeChef (source=1) must be rejected!
+    assert (
+        parse_atcoder_code_contests_row(
+            {**valid, "source": 1},
+            kenkoooo_models,
+            kenkoooo_problems,
+        )
+        is None
+    )
     # Japanese-only description
     assert (
         parse_atcoder_code_contests_row(

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from django.conf import settings
+from django.db import connection
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import render
 from django.views.decorators.http import require_GET, require_POST
@@ -172,6 +173,17 @@ def _base_ui_context() -> dict[str, Any]:
         "max_attempts": MAX_ATTEMPTS,
         "report_reasons": PuzzleReport.Reason.choices,
     }
+
+
+@require_GET
+def health_check(request: HttpRequest) -> HttpResponse:
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    except Exception:
+        return JsonResponse({"status": "error"}, status=503)
+    return JsonResponse({"status": "ok"})
 
 
 @require_GET
@@ -460,7 +472,7 @@ def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
             blind_mode=blind_mode,
             is_rated=is_rated,
             error_message=_throttle_message(decision.reason, decision.retry_after_seconds),
-            status_code=200,
+            status_code=429,
         )
         return _attach_client_cookie(resp, token, created)
 
@@ -689,19 +701,15 @@ def api_pack_swap(request: HttpRequest) -> HttpResponse:
     token, created = get_or_create_client_token(request)
     if not verify_pack_passphrase(_extract_passphrase(request)):
         return _attach_client_cookie(
-            HttpResponse("Invalid passphrase.", status=403),
-            token,
-            created,
-        )
-
-    decision = check_ai_request_allowed(
-        token,
-        get_client_ip(request),
-        check_daily_budget=False,
-    )
-    if not decision.allowed:
-        return _attach_client_cookie(
-            HttpResponse(_throttle_message(decision.reason, decision.retry_after_seconds), status=429),
+            render(
+                request,
+                "trainer/partials/error_banner.html",
+                {
+                    "error_title": "Club officer passphrase required",
+                    "error_message": "Invalid passphrase.",
+                },
+                status=403,
+            ),
             token,
             created,
         )
@@ -714,6 +722,48 @@ def api_pack_swap(request: HttpRequest) -> HttpResponse:
     slot_index = _parse_int(request.POST.get("slot_index"), 0) or 0
     title = (request.POST.get("title") or "Club Warm-up Pack").strip()[:120]
 
+    def _existing_puzzles() -> list:
+        out = []
+        for pid in current_ids:
+            try:
+                out.append(get_public_puzzle(pid, blind_mode=blind_mode, is_rated=False))
+            except PuzzleNotFoundError:
+                continue
+        return out
+
+    base_ctx = {
+        "title": title,
+        "blind_mode": blind_mode,
+        "filter_platform": filters.platform,
+        "filter_band": filters.band,
+        "filter_topic": filters.topic or "",
+        "filter_min": filters.min_rating or "",
+        "filter_max": filters.max_rating or "",
+    }
+
+    decision = check_ai_request_allowed(
+        token,
+        get_client_ip(request),
+        check_daily_budget=False,
+    )
+    if not decision.allowed:
+        return _attach_client_cookie(
+            render(
+                request,
+                "trainer/partials/pack_preview.html",
+                {
+                    **base_ctx,
+                    "puzzles": _existing_puzzles(),
+                    "swap_error": _throttle_message(
+                        decision.reason, decision.retry_after_seconds
+                    ),
+                },
+                status=429,
+            ),
+            token,
+            created,
+        )
+
     try:
         replacement = swap_pack_slot(
             filters,
@@ -725,8 +775,12 @@ def api_pack_swap(request: HttpRequest) -> HttpResponse:
         return _attach_client_cookie(
             render(
                 request,
-                "trainer/partials/error_banner.html",
-                {"error_title": "Swap failed", "error_message": str(exc)},
+                "trainer/partials/pack_preview.html",
+                {
+                    **base_ctx,
+                    "puzzles": _existing_puzzles(),
+                    "swap_error": str(exc),
+                },
             ),
             token,
             created,
@@ -743,14 +797,8 @@ def api_pack_swap(request: HttpRequest) -> HttpResponse:
         request,
         "trainer/partials/pack_preview.html",
         {
-            "title": title,
+            **base_ctx,
             "puzzles": puzzles,
-            "blind_mode": blind_mode,
-            "filter_platform": filters.platform,
-            "filter_band": filters.band,
-            "filter_topic": filters.topic or "",
-            "filter_min": filters.min_rating or "",
-            "filter_max": filters.max_rating or "",
         },
     )
     return _attach_client_cookie(resp, token, created)

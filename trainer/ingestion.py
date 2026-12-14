@@ -123,7 +123,8 @@ def parse_atcoder_code_contests_row(
     kenkoooo_problems: dict[str, dict[str, Any]],
 ) -> dict[str, Any] | None:
     source = row.get("source")
-    if source not in (1, "1", "ATCODER", "atcoder", "AtCoder"):
+    # deepmind/code_contests Source enum: 1=CODECHEF, 2=CODEFORCES, 5=ATCODER
+    if source not in (5, "5", "ATCODER", "atcoder", "AtCoder"):
         return None
 
     description = str(row.get("description") or "").strip()

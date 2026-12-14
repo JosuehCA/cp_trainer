@@ -19,6 +19,11 @@
 <section class="card pack-preview-card">
   <h2>Preview: {{ title }}</h2>
   <p class="muted">Swap any puzzle you don't like, then publish to lock the shareable club link.</p>
+  {% if swap_error %}
+  <div class="alert-banner alert-warn" role="alert">
+    <strong>Swap failed:</strong> {{ swap_error }}
+  </div>
+  {% endif %}
 
   <ol class="preview-list">
     {% for p in puzzles %}
