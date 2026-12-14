@@ -45,7 +45,14 @@
   </div>
 </section>
 
-<section id="puzzle-stage" class="puzzle-stage">
+<section
+  id="puzzle-stage"
+  class="puzzle-stage"
+  {% if puzzle %}
+    data-shared-puzzle="1"
+    data-shared-puzzle-id="{{ puzzle.id }}"
+  {% endif %}
+>
   {% if puzzle %}
     {% include "trainer/partials/puzzle_card.html" %}
   {% else %}

@@ -288,8 +288,10 @@
           attemptNumber,
           entry.hints.length
         );
-        entry.eloDelta = delta;
-        state.rating = Math.max(DEFAULT_RATING, state.rating + delta);
+        const prev = state.rating;
+        const next = Math.max(DEFAULT_RATING, prev + delta);
+        entry.eloDelta = next - prev;
+        state.rating = next;
       }
     }
 
@@ -310,17 +312,19 @@
     const turnBadge = document.getElementById("turn-badge");
     if (turnBadge) turnBadge.textContent = "Finished";
 
-    // Update Club Pack Runner progress if inside a pack
+    // Update Club Pack Runner progress if inside a pack (never downgrade an already-recorded slot)
     const packRoot = document.getElementById("pack-runner-root");
     if (packRoot) {
       const code = packRoot.dataset.packCode;
       const idx = parseInt(packRoot.dataset.packIndex || "0", 10);
       const total = parseInt(packRoot.dataset.packTotal || "1", 10);
       if (!state.packProgress[code]) state.packProgress[code] = {};
-      state.packProgress[code][puzzleId] = {
-        outcomeKind,
-        attemptNumber: attemptNumber || 3,
-      };
+      if (!state.packProgress[code][puzzleId]) {
+        state.packProgress[code][puzzleId] = {
+          outcomeKind,
+          attemptNumber: attemptNumber || 3,
+        };
+      }
       const nextBtn = resEl.querySelector("#next-puzzle-btn");
       if (nextBtn) {
         if (idx + 1 < total) {
@@ -384,6 +388,21 @@
     }
   }
 
+  function resumeFirstUnsolvedPackSlotIfDefaultUrl() {
+    const packRoot = document.getElementById("pack-runner-root");
+    if (!packRoot) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("i")) return;
+    const code = packRoot.dataset.packCode;
+    const puzzles = JSON.parse(packRoot.dataset.packPuzzles || "[]");
+    const state = loadState();
+    const progress = state.packProgress[code] || {};
+    const firstIncomplete = puzzles.findIndex((p) => !progress[p.id]);
+    if (firstIncomplete > 0) {
+      window.location.replace(`/pack/${code}?i=${firstIncomplete}`);
+    }
+  }
+
   function restoreSavedSharedPuzzleIfPresent() {
     const stage = document.querySelector('[data-shared-puzzle="1"]');
     if (!stage) return;
@@ -407,6 +426,7 @@
       entry.hints.forEach((text, i) => {
         const div = document.createElement("div");
         div.className = "hint-card";
+        div.dataset.hintIndex = String(i + 1);
         const lbl = document.createElement("span");
         lbl.className = "hint-label";
         lbl.textContent = `Hint ${i + 1} of 2`;
@@ -422,14 +442,19 @@
     const thread = document.getElementById("coaching-thread");
     if (thread && entry.turns) {
       entry.turns.forEach((t, idx) => {
+        const turnNum = t.attempt || idx + 1;
         const wrap = document.createElement("div");
         wrap.className = "turn-entry";
+        wrap.setAttribute("data-turn-attempt", String(turnNum));
+        wrap.setAttribute("data-turn-status", t.status || "partial");
+        wrap.setAttribute("data-turn-user", t.user || "");
+        wrap.setAttribute("data-turn-coach", t.coach || "");
 
         const uDiv = document.createElement("div");
         uDiv.className = "bubble bubble-user";
         const uTag = document.createElement("span");
         uTag.className = "bubble-tag";
-        uTag.textContent = `You · Turn ${t.attempt || idx + 1}`;
+        uTag.textContent = `You · Turn ${turnNum}`;
         const uP = document.createElement("p");
         uP.textContent = t.user || "";
         uDiv.appendChild(uTag);
@@ -469,7 +494,9 @@
         strong.textContent =
           entry.outcomeKind === "solved"
             ? `Solved in ${entry.attemptNumber || 1} attempt${entry.attemptNumber === 1 ? "" : "s"}`
-            : "Solution Revealed";
+            : entry.outcomeKind === "failed"
+              ? "Round complete — solution revealed"
+              : "Solution Revealed";
         const plat = document.createElement("span");
         plat.className = "badge badge-platform";
         plat.textContent = entry.resolution.platformLabel || "";
@@ -505,9 +532,27 @@
         tk.appendChild(tp);
         sec.appendChild(tk);
 
+        const row = document.createElement("div");
+        row.className = "action-row";
+        const packRoot = document.getElementById("pack-runner-root");
+        if (packRoot) {
+          const code = packRoot.dataset.packCode;
+          const idx = parseInt(packRoot.dataset.packIndex || "0", 10);
+          const total = parseInt(packRoot.dataset.packTotal || "1", 10);
+          const nextBtn = document.createElement("button");
+          nextBtn.type = "button";
+          nextBtn.className = "btn-primary";
+          nextBtn.id = "next-puzzle-btn";
+          if (idx + 1 < total) {
+            nextBtn.textContent = `Next in Pack (${idx + 2}/${total}) →`;
+            nextBtn.dataset.packNextUrl = `/pack/${code}?i=${idx + 1}`;
+          } else {
+            nextBtn.textContent = "View Pack Summary";
+            nextBtn.dataset.packShowSummary = "1";
+          }
+          row.appendChild(nextBtn);
+        }
         if (entry.resolution.originalUrl) {
-          const row = document.createElement("div");
-          row.className = "action-row";
           const a = document.createElement("a");
           a.className = "btn-ghost";
           a.href = entry.resolution.originalUrl;
@@ -515,8 +560,8 @@
           a.rel = "noopener noreferrer";
           a.textContent = "Original Problem ↗";
           row.appendChild(a);
-          sec.appendChild(row);
         }
+        if (row.children.length > 0) sec.appendChild(row);
 
         slot.innerHTML = "";
         slot.appendChild(sec);
@@ -576,15 +621,26 @@
       updateCustomLabels();
       prefetchedPuzzle = null;
     });
+    for (const id of ["filter-topic", "filter-min-rating", "filter-max-rating", "filter-blind"]) {
+      const el = document.getElementById(id);
+      if (el) {
+        el.addEventListener("change", () => {
+          prefetchedPuzzle = null;
+        });
+      }
+    }
 
     const playForm = document.getElementById("play-filter-form");
     if (playForm) {
-      playForm.addEventListener("htmx:configRequest", () => {
+      playForm.addEventListener("htmx:configRequest", (evt) => {
+        const state = loadState();
         syncHeaderStats();
+        const pfId = prefetchedPuzzle ? prefetchedPuzzle.puzzle_id : "";
+        evt.detail.parameters.player_rating = String(state.rating);
+        evt.detail.parameters.exclude_source_ids = JSON.stringify(state.seenSourceIds || []);
+        evt.detail.parameters.prefetched_puzzle_id = pfId;
         const pfInput = document.getElementById("filter-prefetched-id");
-        if (pfInput) {
-          pfInput.value = prefetchedPuzzle ? prefetchedPuzzle.puzzle_id : "";
-        }
+        if (pfInput) pfInput.value = "";
         prefetchedPuzzle = null;
       });
     }
@@ -742,6 +798,15 @@
   }
 
   function setupHtmxLifecycle() {
+    // Allow HTMX 2.x to swap server-rendered 400/403/429 error & retry banners
+    document.body.addEventListener("htmx:beforeSwap", (evt) => {
+      const status = evt.detail?.xhr?.status;
+      if (status === 400 || status === 403 || status === 429) {
+        evt.detail.shouldSwap = true;
+        evt.detail.isError = false;
+      }
+    });
+
     document.body.addEventListener("htmx:afterSwap", (evt) => {
       const target = evt.detail?.target || document;
       highlightCppBlocks(target);
@@ -757,11 +822,19 @@
         recordSeenSourceId(activeCard.dataset.sourceId);
       }
 
-      // Record newly added hint
+      // Deduplicate any hint cards by data-hint-index and always resync #hint-btn after OOB swaps
+      const seenHintIndexes = new Set();
+      document.querySelectorAll("#hints-area .hint-card").forEach((el) => {
+        const idx = el.dataset.hintIndex || "";
+        if (idx && seenHintIndexes.has(idx)) {
+          el.remove();
+        } else if (idx) {
+          seenHintIndexes.add(idx);
+        }
+      });
       const hintCards = document.querySelectorAll("#hints-area .hint-card");
       if (hintCards.length > hintsUsedOnActive) {
         hintsUsedOnActive = hintCards.length;
-        syncHintButtonState();
         const card = document.getElementById("active-puzzle-card");
         if (card?.dataset.puzzleId) {
           const state = loadState();
@@ -770,6 +843,7 @@
           saveState(state);
         }
       }
+      syncHintButtonState();
 
       // Record newly added coaching turn
       const turnEntries = document.querySelectorAll("#coaching-thread .turn-entry");
@@ -825,6 +899,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    resumeFirstUnsolvedPackSlotIfDefaultUrl();
     syncHeaderStats();
     highlightCppBlocks(document);
     setupFilterControls();

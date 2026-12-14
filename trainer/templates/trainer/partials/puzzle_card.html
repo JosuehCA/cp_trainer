@@ -3,7 +3,6 @@
   id="active-puzzle-card"
   data-puzzle-id="{{ puzzle.id }}"
   data-source-id="{{ puzzle.source_problem_id }}"
-  data-norm-difficulty="{{ puzzle.normalized_difficulty }}"
   data-is-rated="{% if puzzle.is_rated %}1{% else %}0{% endif %}"
   data-blind-mode="{% if puzzle.blind_mode %}1{% else %}0{% endif %}"
   data-focus-prompt="{{ puzzle.focus_prompt }}"

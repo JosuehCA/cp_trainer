@@ -50,6 +50,7 @@ class GeminiProvider:
         primary_model: str = "gemini-3.8-flash",
         fallback_model: str = "gemini-3.5-flash-lite",
         max_concurrency: int = 4,
+        timeout: float = 35.0,
         client: Any | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -57,6 +58,7 @@ class GeminiProvider:
         self.primary_model = primary_model
         self.fallback_model = fallback_model
         self._semaphore = threading.Semaphore(max(1, max_concurrency))
+        self._timeout = timeout
         self._client = client
         self._sleep = sleep_fn
 
@@ -86,6 +88,7 @@ class GeminiProvider:
             system_instruction=system_instruction,
             input=prompt,
             store=False,
+            timeout=self._timeout,
             response_format={
                 "type": "text",
                 "mime_type": "application/json",
@@ -93,9 +96,7 @@ class GeminiProvider:
             },
         )
         output_text = getattr(interaction, "output_text", None)
-        if not output_text:
-            raise AIGenerationError(f"Model '{model}' returned an empty response.")
-        return output_text
+        return str(output_text or "")
 
     def generate_structured(
         self,
@@ -140,6 +141,11 @@ class GeminiProvider:
                         raise AIGenerationError(f"Gemini request failed: {exc}") from exc
 
                     all_rate_limited = False
+                    if not raw_text.strip():
+                        last_error = AIGenerationError(f"Model '{model}' returned an empty response.")
+                        if schema_attempt == 0:
+                            continue
+                        raise last_error
                     try:
                         return response_model.model_validate_json(raw_text)
                     except (ValidationError, json.JSONDecodeError, ValueError) as exc:
@@ -234,5 +240,6 @@ def get_default_provider() -> LLMProvider:
                 primary_model=settings.GEMINI_MODEL,
                 fallback_model=settings.GEMINI_FALLBACK_MODEL,
                 max_concurrency=settings.AI_MAX_CONCURRENCY,
+                timeout=settings.AI_TIMEOUT_SECONDS,
             )
         return _DEFAULT_PROVIDER

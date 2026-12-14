@@ -63,29 +63,38 @@ python manage.py import_tags my_atcoder_tags.json
 
 ---
 
-## 3. Deploying for \$0/Month (Supabase + Render)
+## 3. Deploying for \$0/Month (Supabase + Google Cloud Run)
 
 ### Step A: Create a free PostgreSQL database on Supabase
-1. Go to [supabase.com](https://supabase.com) and create a free account + **New Project** (pick the region closest to you, and save your database password).
-2. Inside your Supabase project, click **Connect** (top bar) → **Connection String** → choose **Transaction pooler** (port `6543`, IPv4-compatible—important because free web hosts like Render connect over IPv4).
-3. Copy the URI and replace `[YOUR-PASSWORD]` with your database password. It looks like:
+1. Go to [supabase.com](https://supabase.com) and create a free account + **New Project** (pick a US region like `us-central1` / `us-east-1` close to your Cloud Run region, and save your database password).
+2. Inside your Supabase project, click **Connect** (top bar) → **Connection String** → choose **Transaction pooler** (port `6543`, IPv4-compatible).
+3. Copy the URI and replace `[YOUR-PASSWORD]` with your database password:
    ```text
    postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres?sslmode=require
    ```
    *(Django is already configured with `DISABLE_SERVER_SIDE_CURSORS = True` so Supabase's Transaction Pooler works smoothly.)*
+4. **Prevent Supabase's 7-day free-tier pause:** Once deployed, point any free external cron monitor (e.g., [cron-job.org](https://cron-job.org)) at `GET https://<your-service-url>/health/` once every 2–3 days. That endpoint runs `SELECT 1` against Supabase.
 
-### Step B: Deploy the Django web app on Render Free Tier
-1. Push this repo to GitHub.
-2. In [render.com](https://render.com), click **New → Blueprint** (or **Web Service**) and connect your GitHub repo (`render.yaml` is already included).
-3. Set these Environment Variables in Render:
-   - `DATABASE_URL`: your Supabase Transaction Pooler URI from Step A
-   - `GEMINI_API_KEY`: your Gemini Developer API key from Google AI Studio
-   - `PACK_ADMIN_PASSPHRASE`: a shared passphrase for your ~5 club leads
-   - `ALLOWED_HOSTS`: `<your-service>.onrender.com`
-   - `CSRF_TRUSTED_ORIGINS`: `https://<your-service>.onrender.com`
-4. Deploy! On startup, Render automatically runs `migrate` and `seed_starter`, then starts Gunicorn + WhiteNoise over HTTPS (required for iOS/Android **"Add to Home Screen"** PWA install).
+### Step B: Deploy on Google Cloud Run (Always Free tier)
+The included `Dockerfile` packages Gunicorn + WhiteNoise listening on `$PORT` and works directly with Cloud Run's Always Free tier (`us-central1` / `us-east1` / `us-west1`):
 
-> **Free-tier heads-up:** Render's free web tier sleeps after ~15 minutes of inactivity, so the very first visit takes ~30 seconds to wake up. All your problems, cached puzzles, club packs, and daily quota counts stay permanently safe in Supabase. Before a club meeting, have an officer open the pack link once to warm up the server.
+```bash
+gcloud run deploy cp-trainer \
+  --source . \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --min-instances 0 \
+  --max-instances 1 \
+  --concurrency 80 \
+  --set-env-vars "DEBUG=false,GEMINI_MODEL=gemini-3.8-flash,GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite,DAILY_AI_BUDGET=900"
+```
+
+Then set your secrets (`SECRET_KEY`, `DATABASE_URL`, `GEMINI_API_KEY`, `PACK_ADMIN_PASSPHRASE`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`) via Cloud Run environment variables / Secret Manager (or automate deployments on push via GitHub Actions with an Artifact Registry cleanup policy to stay within the 0.5 GB Always Free storage limit).
+
+- `--max-instances 1 --concurrency 80` keeps all ~40 concurrent club students sharing one container so the in-process Gemini queue and NAT-safe rate limiter work without Redis.
+- `--min-instances 0` scales to zero when idle (~2–5s wake-up on the first visit).
+
+*(Alternative: `render.yaml` is also included if you prefer one-click Render Free Web Service hosting.)*
 
 ---
 
