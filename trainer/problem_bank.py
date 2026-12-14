@@ -1,0 +1,286 @@
+from __future__ import annotations
+
+import json
+import random
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from django.db.models import Exists, OuterRef, QuerySet
+
+from trainer.config import (
+    ALLOWED_TOPICS_SET,
+    CURRENT_PROMPT_VERSION,
+    DEFAULT_RATING,
+    DIFFICULTY_BANDS,
+    RATED_WINDOW_FALLBACK,
+    RATED_WINDOW_PRIMARY,
+)
+from trainer.models import Puzzle, SourceProblem
+
+PlatformChoice = Literal["both", "codeforces", "atcoder"]
+BandChoice = Literal["rated", "all", "warmup", "club_core", "contest_solid", "hard", "custom"]
+
+_IMAGE_PATTERNS = re.compile(
+    r"(<img\b|\\includegraphics\b|!\[[^\]]*\]\([^)]+\)|see the (?:picture|figure|diagram|image))",
+    re.IGNORECASE,
+)
+_INTERACTIVE_PATTERNS = re.compile(
+    r"(this is an interactive problem|interactive task|flush the output|fflush\(stdout\))",
+    re.IGNORECASE,
+)
+
+STARTER_DATA_PATH = Path(__file__).resolve().parent / "data" / "starter_problems.json"
+
+
+class NoEligibleProblemError(Exception):
+    def __init__(
+        self,
+        reason: Literal["empty_atcoder_topic", "exhausted", "no_match"],
+        message: str,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class ProblemFilter:
+    platform: PlatformChoice = "both"
+    band: BandChoice = "rated"
+    player_rating: int | None = None
+    min_rating: int | None = None
+    max_rating: int | None = None
+    topic: str | None = None
+    exclude_source_ids: set[int] = field(default_factory=set)
+
+
+def normalize_atcoder_difficulty(raw_difficulty: int) -> int:
+    """Calibrate Kenkoooo AtCoder difficulty onto a CF-equivalent numeric scale (>= 800)."""
+    if raw_difficulty <= 0:
+        return 800
+    if raw_difficulty <= 400:
+        # Map 0..400 -> 800..1050 (beginner ABCs land cleanly in Warm-up)
+        return round(800 + (raw_difficulty / 400) * 250)
+    if raw_difficulty <= 1600:
+        # Map 400..1600 -> 1050..1900 (AtCoder 800 -> ~1333, 1200 -> ~1617)
+        return round(1050 + ((raw_difficulty - 400) / 1200) * 850)
+    return max(800, round(raw_difficulty + 300))
+
+
+def normalize_topics(raw_topics: list[str] | None) -> list[str]:
+    if not raw_topics:
+        return []
+    cleaned = {
+        " ".join(str(tag).strip().lower().split())
+        for tag in raw_topics
+        if str(tag).strip()
+    }
+    return sorted(tag for tag in cleaned if tag in ALLOWED_TOPICS_SET)
+
+
+def is_text_only_problem(statement: str, tags: list[str] | None = None) -> bool:
+    if not statement or not statement.strip():
+        return False
+    lowered_tags = {str(t).strip().lower() for t in (tags or [])}
+    if "interactive" in lowered_tags:
+        return False
+    if _IMAGE_PATTERNS.search(statement):
+        return False
+    if _INTERACTIVE_PATTERNS.search(statement):
+        return False
+    return True
+
+
+def _base_eligible_queryset(prompt_version: str) -> QuerySet[SourceProblem]:
+    flagged_subquery = Puzzle.objects.filter(
+        source_problem=OuterRef("pk"),
+        prompt_version=prompt_version,
+        is_flagged=True,
+    )
+    unflagged_subquery = Puzzle.objects.filter(
+        source_problem=OuterRef("pk"),
+        prompt_version=prompt_version,
+        is_flagged=False,
+    )
+    return (
+        SourceProblem.objects.filter(is_eligible=True)
+        .annotate(
+            _has_flagged=Exists(flagged_subquery),
+            _has_unflagged=Exists(unflagged_subquery),
+        )
+        .exclude(_has_flagged=True, _has_unflagged=False)
+    )
+
+
+def _apply_platform_filter(
+    qs: QuerySet[SourceProblem], platform: PlatformChoice
+) -> QuerySet[SourceProblem]:
+    if platform == "codeforces":
+        return qs.filter(platform=SourceProblem.Platform.CODEFORCES)
+    if platform == "atcoder":
+        return qs.filter(platform=SourceProblem.Platform.ATCODER)
+    return qs
+
+
+def _filter_by_topic(candidates: list[tuple[int, list[str]]], topic: str | None) -> list[int]:
+    if not topic:
+        return [pk for pk, _ in candidates]
+    normalized = " ".join(topic.strip().lower().split())
+    return [pk for pk, topics in candidates if normalized in (topics or [])]
+
+
+def _pick_from_qs(
+    qs: QuerySet[SourceProblem],
+    *,
+    topic: str | None,
+    exclude_source_ids: set[int],
+    rng: random.Random,
+) -> tuple[int | None, bool]:
+    """Return (picked_id, had_matching_before_exclusions)."""
+    all_rows = list(qs.values_list("id", "topics"))
+    matching_ids = _filter_by_topic(all_rows, topic)
+    if not matching_ids:
+        return None, False
+    unseen_ids = [pk for pk in matching_ids if pk not in exclude_source_ids]
+    if not unseen_ids:
+        return None, True
+    return rng.choice(unseen_ids), True
+
+
+def draw_random_source_problem(
+    filters: ProblemFilter,
+    *,
+    prompt_version: str = CURRENT_PROMPT_VERSION,
+    rng: random.Random | None = None,
+) -> SourceProblem:
+    chooser = rng or random.Random()
+    base_qs = _apply_platform_filter(_base_eligible_queryset(prompt_version), filters.platform)
+
+    if filters.band == "rated":
+        rating = filters.player_rating if filters.player_rating is not None else DEFAULT_RATING
+        windows = (
+            (max(800, rating - RATED_WINDOW_PRIMARY), rating + RATED_WINDOW_PRIMARY),
+            (max(800, rating - RATED_WINDOW_FALLBACK), rating + RATED_WINDOW_FALLBACK),
+            None,
+        )
+        saw_any_match = False
+        for window in windows:
+            window_qs = base_qs
+            if window is not None:
+                window_qs = window_qs.filter(
+                    normalized_difficulty__gte=window[0],
+                    normalized_difficulty__lte=window[1],
+                )
+            picked_id, had_match = _pick_from_qs(
+                window_qs,
+                topic=None,  # Rated mode always ignores topic filters
+                exclude_source_ids=filters.exclude_source_ids,
+                rng=chooser,
+            )
+            saw_any_match = saw_any_match or had_match
+            if picked_id is not None:
+                return SourceProblem.objects.get(pk=picked_id)
+        if saw_any_match:
+            raise NoEligibleProblemError(
+                "exhausted",
+                "You've already seen every eligible puzzle in this pool!",
+            )
+        raise NoEligibleProblemError(
+            "no_match",
+            "No eligible problems are available yet. Run seed_starter or ingest.",
+        )
+
+    filtered_qs = base_qs
+    if filters.band in DIFFICULTY_BANDS:
+        low, high = DIFFICULTY_BANDS[filters.band]
+        filtered_qs = filtered_qs.filter(
+            normalized_difficulty__gte=low,
+            normalized_difficulty__lte=high,
+        )
+    elif filters.band == "custom":
+        field_name = (
+            "raw_difficulty"
+            if filters.platform == "atcoder"
+            else "normalized_difficulty"
+        )
+        if filters.min_rating is not None:
+            filtered_qs = filtered_qs.filter(**{f"{field_name}__gte": filters.min_rating})
+        if filters.max_rating is not None:
+            filtered_qs = filtered_qs.filter(**{f"{field_name}__lte": filters.max_rating})
+
+    topic = filters.topic.strip().lower() if filters.topic else None
+    if topic == "random":
+        topic = None
+
+    picked_id, had_match = _pick_from_qs(
+        filtered_qs,
+        topic=topic,
+        exclude_source_ids=filters.exclude_source_ids,
+        rng=chooser,
+    )
+    if picked_id is not None:
+        return SourceProblem.objects.get(pk=picked_id)
+
+    if had_match:
+        raise NoEligibleProblemError(
+            "exhausted",
+            "You've already seen every problem matching these filters! Try widening the range or resetting history.",
+        )
+    if filters.platform == "atcoder" and topic:
+        raise NoEligibleProblemError(
+            "empty_atcoder_topic",
+            f"No AtCoder problems are tagged '{topic}' yet. AtCoder topics populate automatically as puzzles are generated, or switch platform to Both/Codeforces.",
+        )
+    raise NoEligibleProblemError(
+        "no_match",
+        "No problems match those exact filters. Try a wider rating range or Random topic.",
+    )
+
+
+def seed_starter_problems(data_path: Path = STARTER_DATA_PATH) -> int:
+    rows = json.loads(data_path.read_text(encoding="utf-8"))
+    created_count = 0
+    for row in rows:
+        platform = row["platform"]
+        raw_diff = row.get("raw_difficulty")
+        norm_diff = (
+            normalize_atcoder_difficulty(raw_diff)
+            if platform == SourceProblem.Platform.ATCODER and raw_diff is not None
+            else int(row["normalized_difficulty"])
+        )
+        _, created = SourceProblem.objects.get_or_create(
+            external_id=row["external_id"],
+            defaults={
+                "platform": platform,
+                "title": row["title"],
+                "url": row["url"],
+                "statement": row["statement"],
+                "constraints_text": row.get("constraints_text", ""),
+                "reference_solution": row["reference_solution"],
+                "raw_difficulty": raw_diff,
+                "normalized_difficulty": norm_diff,
+                "topics": normalize_topics(row.get("topics")),
+                "is_eligible": is_text_only_problem(row["statement"], row.get("topics")),
+            },
+        )
+        if created:
+            created_count += 1
+    return created_count
+
+
+def import_topics_map(mapping: dict[str, list[str]]) -> int:
+    updated_count = 0
+    for external_id, raw_tags in mapping.items():
+        cleaned = normalize_topics(raw_tags)
+        if not cleaned:
+            continue
+        problem = SourceProblem.objects.filter(external_id=external_id).first()
+        if problem is None:
+            continue
+        merged = sorted(set(problem.topics or []) | set(cleaned))
+        if merged != (problem.topics or []):
+            problem.topics = merged
+            problem.save(update_fields=["topics"])
+            updated_count += 1
+    return updated_count

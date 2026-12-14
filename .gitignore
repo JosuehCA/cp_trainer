@@ -1,1 +1,13 @@
+.DS_Store
 DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+db.sqlite3
+db.sqlite3-*
+staticfiles/
+.env
+.pytest_cache/
+.superpowers/

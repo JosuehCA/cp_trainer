@@ -1,0 +1,227 @@
+import random
+
+import pytest
+
+from trainer.config import (
+    ALLOWED_TOPICS,
+    CURRENT_PROMPT_VERSION,
+    DEFAULT_RATING,
+    DIFFICULTY_BANDS,
+    ELO_K_FACTOR,
+    MAX_ATTEMPTS,
+)
+from trainer.models import DailyAIUsage, Pack, PackPuzzle, Puzzle, PuzzleReport, SourceProblem
+from trainer.problem_bank import (
+    NoEligibleProblemError,
+    ProblemFilter,
+    draw_random_source_problem,
+    import_topics_map,
+    is_text_only_problem,
+    normalize_atcoder_difficulty,
+    seed_starter_problems,
+)
+
+
+def test_config_pins_spec_values():
+    assert DEFAULT_RATING == 800
+    assert MAX_ATTEMPTS == 3
+    assert ELO_K_FACTOR == 32
+    assert len(ALLOWED_TOPICS) == 36
+    assert "interactive" not in ALLOWED_TOPICS
+    assert "two pointers" in ALLOWED_TOPICS
+    assert "2-sat" in ALLOWED_TOPICS
+    assert DIFFICULTY_BANDS["warmup"] == (800, 1100)
+    assert DIFFICULTY_BANDS["club_core"] == (1100, 1500)
+    assert DIFFICULTY_BANDS["contest_solid"] == (1500, 1900)
+    assert DIFFICULTY_BANDS["hard"] == (1900, 2300)
+
+
+def test_normalize_atcoder_difficulty_maps_beginner_abc_into_warmup():
+    assert 800 <= normalize_atcoder_difficulty(-200) <= 950
+    assert 800 <= normalize_atcoder_difficulty(200) <= 1100
+    assert 1200 <= normalize_atcoder_difficulty(800) <= 1500
+    assert normalize_atcoder_difficulty(1600) >= 1800
+
+
+def test_is_text_only_problem_rejects_images_and_interactive():
+    assert is_text_only_problem("There are N cakes on a table.", ["dp"]) is True
+    assert is_text_only_problem("See figure <img src='a.png'>", ["dp"]) is False
+    assert is_text_only_problem(r"Shown in \includegraphics{g.png}", []) is False
+    assert is_text_only_problem("This is an interactive problem.", ["interactive"]) is False
+    assert is_text_only_problem("Normal statement.", ["interactive"]) is False
+
+
+def test_draw_random_source_problem_respects_all_bands_custom_atcoder_raw_and_exclusions(
+    db, make_source_problem
+):
+    cf_dp = make_source_problem(
+        external_id="cf:1800A",
+        platform=SourceProblem.Platform.CODEFORCES,
+        raw_difficulty=1400,
+        normalized_difficulty=1400,
+        topics=["dp"],
+    )
+    ac_untagged = make_source_problem(
+        external_id="ac:abc300_c",
+        platform=SourceProblem.Platform.ATCODER,
+        raw_difficulty=600,
+        normalized_difficulty=1200,
+        topics=[],
+    )
+    flagged_source = make_source_problem(
+        external_id="cf:1800B",
+        platform=SourceProblem.Platform.CODEFORCES,
+        raw_difficulty=1450,
+        normalized_difficulty=1450,
+        topics=["dp"],
+    )
+    Puzzle.objects.create(
+        source_problem=flagged_source,
+        prompt_version=CURRENT_PROMPT_VERSION,
+        brief="Brief",
+        focus_prompt="Prompt",
+        cpp_snippet="int main() { // TODO - CODE HERE }",
+        completed_cpp="int main() { return 0; }",
+        hints=["h1", "h2"],
+        takeaway="Takeaway",
+        rubric={"core_insight": "x", "required_complexity": "O(N)", "common_mistakes": [], "valid_alternatives": []},
+        topics=["dp"],
+        is_flagged=True,
+    )
+
+    rng = random.Random(42)
+
+    # band="all" draws across both platforms and skips flagged source
+    drawn_ids = {
+        draw_random_source_problem(
+            ProblemFilter(platform="both", band="all"),
+            rng=rng,
+        ).id
+        for _ in range(25)
+    }
+    assert drawn_ids == {cf_dp.id, ac_untagged.id}
+
+    # platform="atcoder" + band="custom" filters on raw_difficulty=600 (not normalized 1200)
+    picked_ac = draw_random_source_problem(
+        ProblemFilter(platform="atcoder", band="custom", min_rating=500, max_rating=700),
+        rng=rng,
+    )
+    assert picked_ac.id == ac_untagged.id
+
+    # exclude_source_ids excludes already-seen problems
+    picked_only_cf = draw_random_source_problem(
+        ProblemFilter(platform="both", band="all", exclude_source_ids={ac_untagged.id}),
+        rng=rng,
+    )
+    assert picked_only_cf.id == cf_dp.id
+
+    # Exhausting all matches raises exhausted
+    with pytest.raises(NoEligibleProblemError) as exc_exhausted:
+        draw_random_source_problem(
+            ProblemFilter(
+                platform="both",
+                band="all",
+                exclude_source_ids={cf_dp.id, ac_untagged.id},
+            ),
+            rng=rng,
+        )
+    assert exc_exhausted.value.reason == "exhausted"
+
+    # AtCoder + Topic with no tagged AtCoder problems raises empty_atcoder_topic
+    with pytest.raises(NoEligibleProblemError) as exc_ac_topic:
+        draw_random_source_problem(
+            ProblemFilter(platform="atcoder", band="all", topic="dp"),
+            rng=rng,
+        )
+    assert exc_ac_topic.value.reason == "empty_atcoder_topic"
+
+
+def test_draw_random_source_problem_rated_mode_targets_window_and_widens(db, make_source_problem):
+    near = make_source_problem(external_id="cf:near", raw_difficulty=900, normalized_difficulty=900, topics=["greedy"])
+    mid = make_source_problem(external_id="cf:mid", raw_difficulty=1100, normalized_difficulty=1100, topics=["dp"])
+    far = make_source_problem(external_id="cf:far", raw_difficulty=1800, normalized_difficulty=1800, topics=["trees"])
+
+    rng = random.Random(7)
+    # Within ±150 of 850 -> picks `near` (900)
+    picked1 = draw_random_source_problem(
+        ProblemFilter(platform="both", band="rated", player_rating=850, topic="dp"),
+        rng=rng,
+    )
+    assert picked1.id == near.id
+
+    # Once `near` is seen, widens to ±300 -> picks `mid` (1100)
+    picked2 = draw_random_source_problem(
+        ProblemFilter(
+            platform="both",
+            band="rated",
+            player_rating=850,
+            exclude_source_ids={near.id},
+        ),
+        rng=rng,
+    )
+    assert picked2.id == mid.id
+
+    # Once `near` and `mid` are seen, widens to full pool -> picks `far` (1800)
+    picked3 = draw_random_source_problem(
+        ProblemFilter(
+            platform="both",
+            band="rated",
+            player_rating=850,
+            exclude_source_ids={near.id, mid.id},
+        ),
+        rng=rng,
+    )
+    assert picked3.id == far.id
+
+
+def test_seed_starter_problems_is_idempotent_and_covers_both_platforms_and_bands(db):
+    created = seed_starter_problems()
+    assert created >= 16
+    assert seed_starter_problems() == 0
+    assert SourceProblem.objects.filter(platform=SourceProblem.Platform.CODEFORCES).exists()
+    assert SourceProblem.objects.filter(platform=SourceProblem.Platform.ATCODER).exists()
+    for low, high in DIFFICULTY_BANDS.values():
+        assert SourceProblem.objects.filter(
+            normalized_difficulty__gte=low,
+            normalized_difficulty__lte=high,
+        ).exists()
+
+
+def test_import_topics_map_merges_valid_topics_only(db, make_source_problem):
+    ac = make_source_problem(
+        external_id="ac:abc250_d",
+        platform=SourceProblem.Platform.ATCODER,
+        topics=["math"],
+    )
+    updated = import_topics_map(
+        {
+            "ac:abc250_d": ["Number Theory", "binary search", "not_a_real_tag", "interactive", "math"],
+            "ac:does_not_exist": ["dp"],
+        }
+    )
+    assert updated == 1
+    ac.refresh_from_db()
+    assert ac.topics == ["binary search", "math", "number theory"]
+
+
+def test_models_support_packs_reports_and_daily_usage(db, make_source_problem):
+    src = make_source_problem(external_id="cf:2000A")
+    puzzle = Puzzle.objects.create(
+        source_problem=src,
+        prompt_version=CURRENT_PROMPT_VERSION,
+        brief="Brief",
+        focus_prompt="Focus",
+        cpp_snippet="int main() { // TODO - CODE HERE }",
+        completed_cpp="int main() { return 0; }",
+        hints=["h1", "h2"],
+        takeaway="Takeaway",
+        rubric={"core_insight": "x", "required_complexity": "O(N)", "common_mistakes": [], "valid_alternatives": []},
+        topics=["dp"],
+    )
+    assert len(puzzle.id) == 8
+    pack = Pack.objects.create(title="Tuesday DP", blind_mode=True)
+    assert len(pack.code) == 8
+    PackPuzzle.objects.create(pack=pack, puzzle=puzzle, position=0)
+    PuzzleReport.objects.create(puzzle=puzzle, reason=PuzzleReport.Reason.WRONG_SOLUTION)
+    usage = DailyAIUsage.objects.create(date="2026-12-14", generation_calls=2, coaching_calls=5)
+    assert usage.total_calls == 7
