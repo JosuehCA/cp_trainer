@@ -1,0 +1,105 @@
+{% extends "trainer/base.html" %}
+
+{% block title %}CP Trainer — Bite-Sized C++ Puzzles{% endblock %}
+
+{% block content %}
+<section class="card filter-panel" aria-label="Puzzle setup">
+  <form
+    id="play-filter-form"
+    hx-post="/api/puzzles/next"
+    hx-target="#puzzle-stage"
+    hx-swap="innerHTML"
+    hx-indicator="#next-loading"
+  >
+    <input type="hidden" name="mode" id="filter-mode-input" value="rated">
+    <input type="hidden" name="player_rating" id="filter-player-rating" value="{{ default_rating }}">
+    <input type="hidden" name="exclude_source_ids" id="filter-exclude-ids" value="[]">
+    <input type="hidden" name="prefetched_puzzle_id" id="filter-prefetched-id" value="">
+
+    <div class="mode-switch" role="group" aria-label="Session mode">
+      <button type="button" class="mode-btn is-active" data-mode="rated" aria-pressed="true">
+        Rated
+        <span class="mode-sub">Auto ±150 · Updates Elo</span>
+      </button>
+      <button type="button" class="mode-btn" data-mode="practice" aria-pressed="false">
+        Practice (Unrated)
+        <span class="mode-sub">Custom band or topic</span>
+      </button>
+    </div>
+
+    <div class="filter-row">
+      <label class="field">
+        <span class="field-label">Platform</span>
+        <select name="platform" id="filter-platform">
+          <option value="both" selected>Both (CF + AtCoder)</option>
+          <option value="codeforces">Codeforces</option>
+          <option value="atcoder">AtCoder</option>
+        </select>
+      </label>
+
+      <label class="checkbox-field" for="filter-blind">
+        <input type="checkbox" name="blind_mode" id="filter-blind" value="1">
+        <span>Hide rating &amp; platform (Blind mode)</span>
+      </label>
+    </div>
+
+    <div id="practice-only-filters" class="practice-filters" hidden>
+      <div class="filter-row">
+        <label class="field">
+          <span class="field-label">Difficulty</span>
+          <select name="band" id="filter-band">
+            <option value="all" selected>All ratings (Truly random)</option>
+            <option value="warmup">Warm-up (800–1100)</option>
+            <option value="club_core">Club Core (1100–1500)</option>
+            <option value="contest_solid">Contest Solid (1500–1900)</option>
+            <option value="hard">Hard (1900–2300)</option>
+            <option value="custom">Custom min–max</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span class="field-label">Topic</span>
+          <select name="topic" id="filter-topic">
+            <option value="random" selected>Random (all topics)</option>
+            {% for topic in allowed_topics %}
+              <option value="{{ topic }}">{{ topic }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+
+      <div id="custom-range-row" class="filter-row" hidden>
+        <label class="field">
+          <span class="field-label" id="custom-range-min-label">Min rating (CF scale)</span>
+          <input type="number" name="min_rating" id="filter-min-rating" placeholder="800" step="50">
+        </label>
+        <label class="field">
+          <span class="field-label" id="custom-range-max-label">Max rating (CF scale)</span>
+          <input type="number" name="max_rating" id="filter-max-rating" placeholder="1600" step="50">
+        </label>
+      </div>
+    </div>
+
+    <div class="filter-actions">
+      <button type="submit" class="btn-primary btn-full" id="draw-puzzle-btn">
+        Start Puzzle
+      </button>
+      <div id="next-loading" class="htmx-indicator loading-pill" aria-live="polite">
+        Crafting C++ puzzle…
+      </div>
+    </div>
+  </form>
+</section>
+
+<section id="puzzle-stage" class="puzzle-stage" aria-live="polite">
+  <div class="card empty-hero">
+    <h1>1–3 minute C++ algorithm puzzles</h1>
+    <p>
+      Real Codeforces &amp; AtCoder problems distilled to a short scenario and a focused C++ snippet with one missing step. Explain the idea in your own words and refine it with Socratic coaching.
+    </p>
+    <p class="muted">
+      Rated mode matches your local Elo (starts at 800) with random topics. Switch to Practice anytime to drill a specific tag or rating range.
+    </p>
+  </div>
+</section>
+{% endblock %}

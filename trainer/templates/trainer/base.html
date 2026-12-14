@@ -1,0 +1,72 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0d1117">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}CP Trainer{% endblock %}</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/styles/github-dark.min.css" crossorigin="anonymous">
+  <link rel="stylesheet" href="{% static 'trainer/css/app.css' %}">
+  <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/languages/cpp.min.js" defer></script>
+  <script src="{% static 'trainer/js/app.js' %}" defer></script>
+</head>
+<body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}' data-default-rating="{{ default_rating|default:800 }}" data-elo-k="{{ elo_k_factor|default:32 }}">
+  <header class="top-nav">
+    <div class="top-nav-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark">{ }</span>
+        <span>CP Trainer</span>
+      </a>
+      <nav class="nav-actions" aria-label="Main navigation">
+        <span class="stat-pill" id="nav-rating-pill" title="Local Rated Elo">Elo <strong id="nav-rating-val">800</strong></span>
+        <span class="stat-pill" id="nav-streak-pill" title="Daily solve streak">🔥 <strong id="nav-streak-val">0</strong></span>
+        <button type="button" class="btn-ghost btn-sm" id="open-history-btn">History</button>
+        <a class="btn-ghost btn-sm" href="/packs/new">Club Pack</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="app-shell">
+    {% block content %}{% endblock %}
+  </main>
+
+  <dialog id="history-dialog" closedby="any" aria-labelledby="history-title">
+    <div class="dialog-header">
+      <h1 id="history-title">Your Local Stats &amp; History</h1>
+      <form method="dialog">
+        <button type="submit" class="btn-ghost btn-sm" aria-label="Close history">Close</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <div class="stats-grid">
+        <div class="stat-box">
+          <span class="stat-label">Rated Elo</span>
+          <strong class="stat-big" id="dlg-rating-val">800</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Daily Streak</span>
+          <strong class="stat-big" id="dlg-streak-val">0</strong>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">Solved</span>
+          <strong class="stat-big" id="dlg-solved-val">0</strong>
+        </div>
+      </div>
+      <div class="dialog-controls">
+        <button type="button" class="btn-secondary btn-sm" id="reset-rating-btn">Reset Rating to 800</button>
+        <button type="button" class="btn-secondary btn-sm" id="clear-seen-btn">Clear Seen List</button>
+      </div>
+      <h2 class="section-subhead">Recent Puzzles</h2>
+      <ul class="history-list" id="history-list">
+        <li class="muted">No puzzles completed on this device yet.</li>
+      </ul>
+    </div>
+  </dialog>
+</body>
+</html>

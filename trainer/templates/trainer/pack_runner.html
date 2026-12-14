@@ -1,0 +1,55 @@
+{% extends "trainer/base.html" %}
+
+{% block title %}{{ pack.title }} — CP Trainer Pack{% endblock %}
+
+{% block content %}
+<section
+  class="card pack-header"
+  id="pack-runner-root"
+  data-pack-code="{{ pack.code }}"
+  data-pack-title="{{ pack.title }}"
+  data-pack-index="{{ current_index }}"
+  data-pack-total="{{ total_puzzles }}"
+  data-pack-puzzles="{{ pack_puzzles_json }}"
+>
+  <div class="pack-header-top">
+    <div>
+      <span class="badge badge-muted">Club Pack · Unrated</span>
+      <h1>{{ pack.title }}</h1>
+    </div>
+    <span class="badge badge-accent" id="pack-progress-label">
+      Puzzle {{ current_position }} of {{ total_puzzles }}
+    </span>
+  </div>
+  <div class="pack-dots" id="pack-dots" aria-label="Pack puzzle navigation">
+    {% for p in pack.puzzles %}
+      <a
+        href="/pack/{{ pack.code }}?i={{ forloop.counter0 }}"
+        class="pack-dot {% if forloop.counter0 == current_index %}is-current{% endif %}"
+        data-pack-slot="{{ forloop.counter0 }}"
+        data-slot-puzzle-id="{{ p.id }}"
+      >
+        {{ forloop.counter }}
+      </a>
+    {% endfor %}
+  </div>
+</section>
+
+<section id="pack-summary-card" class="card pack-summary" hidden>
+  <h2>Pack Complete!</h2>
+  <p id="pack-summary-line"></p>
+  <pre id="pack-summary-emoji" class="summary-preview"></pre>
+  <div class="action-row">
+    <button type="button" class="btn-primary" id="copy-pack-summary-btn">Copy Result for Chat</button>
+    <a href="/" class="btn-secondary">Play Solo</a>
+  </div>
+</section>
+
+<section id="puzzle-stage" class="puzzle-stage">
+  {% if puzzle %}
+    {% include "trainer/partials/puzzle_card.html" %}
+  {% else %}
+    <div class="card"><p class="muted">This pack has no puzzles.</p></div>
+  {% endif %}
+</section>
+{% endblock %}

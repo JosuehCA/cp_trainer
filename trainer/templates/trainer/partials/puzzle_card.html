@@ -1,0 +1,107 @@
+<article
+  class="card puzzle-card"
+  id="active-puzzle-card"
+  data-puzzle-id="{{ puzzle.id }}"
+  data-source-id="{{ puzzle.source_problem_id }}"
+  data-norm-difficulty="{{ puzzle.normalized_difficulty }}"
+  data-is-rated="{% if puzzle.is_rated %}1{% else %}0{% endif %}"
+  data-blind-mode="{% if puzzle.blind_mode %}1{% else %}0{% endif %}"
+  data-focus-prompt="{{ puzzle.focus_prompt }}"
+>
+  <header class="puzzle-meta">
+    <div class="badge-group">
+      {% if puzzle.blind_mode %}
+        <span class="badge badge-blind">Blind Mode</span>
+      {% else %}
+        <span class="badge badge-platform">{{ puzzle.platform_label }}</span>
+      {% endif %}
+      {% if puzzle.is_rated %}
+        <span class="badge badge-rated">Rated</span>
+      {% else %}
+        <span class="badge badge-muted">Unrated</span>
+      {% endif %}
+    </div>
+    <span class="turn-badge" id="turn-badge">Turn {{ attempt_number|default:1 }} of {{ max_attempts }}</span>
+  </header>
+
+  <div id="restored-history-banner" class="restored-banner" hidden>
+    <span>Restored your saved progress on this device.</span>
+    <button type="button" class="btn-ghost btn-sm" id="replay-fresh-btn">Replay fresh</button>
+  </div>
+
+  <section class="puzzle-brief">
+    <h2>Problem Brief</h2>
+    <p>{{ puzzle.brief }}</p>
+  </section>
+
+  <section class="snippet-block">
+    <div class="snippet-header">
+      <span class="snippet-lang">C++</span>
+      <span class="snippet-focus">{{ puzzle.focus_prompt }}</span>
+    </div>
+    <pre class="code-box"><code class="language-cpp">{{ puzzle.cpp_snippet }}</code></pre>
+  </section>
+
+  <section id="hints-area" class="hints-area" aria-live="polite"></section>
+
+  <section id="coaching-thread" class="coaching-thread" aria-live="polite"></section>
+
+  <div id="composer-block">
+    <form
+      id="attempt-form"
+      hx-post="/api/puzzles/{{ puzzle.id }}/attempt"
+      hx-target="#coaching-thread"
+      hx-swap="beforeend"
+      hx-indicator="#coach-loading"
+    >
+      <input type="hidden" name="attempt_number" id="attempt-number-input" value="{{ attempt_number|default:1 }}">
+      <input type="hidden" name="history" id="attempt-history-input" value="{{ history_json|default:'[]' }}">
+      <input type="hidden" name="blind_mode" value="{% if puzzle.blind_mode %}1{% else %}0{% endif %}">
+      <input type="hidden" name="is_rated" value="{% if puzzle.is_rated %}1{% else %}0{% endif %}">
+
+      <label class="field" for="answer-textarea">
+        <span class="field-label">What needs to happen at <code>// TODO - CODE HERE</code>?</span>
+        <textarea
+          id="answer-textarea"
+          name="answer"
+          rows="4"
+          maxlength="2000"
+          placeholder="Explain the idea in plain English, pseudocode, or math shorthand…"
+          required
+        ></textarea>
+      </label>
+
+      <div class="action-row">
+        <button type="submit" class="btn-primary">Submit Idea</button>
+        <button
+          type="button"
+          class="btn-secondary"
+          id="hint-btn"
+          data-next-hint="1"
+          hx-post="/api/puzzles/{{ puzzle.id }}/hint"
+          hx-vals='js:{"hint_index": document.getElementById("hint-btn").dataset.nextHint}'
+          hx-target="#hints-area"
+          hx-swap="beforeend"
+        >
+          Hint (1/2)
+        </button>
+        <button
+          type="button"
+          class="btn-ghost"
+          id="reveal-btn"
+          hx-post="/api/puzzles/{{ puzzle.id }}/reveal"
+          hx-vals='{"blind_mode": "{% if puzzle.blind_mode %}1{% else %}0{% endif %}", "is_rated": "{% if puzzle.is_rated %}1{% else %}0{% endif %}"}'
+          hx-target="#resolution-slot"
+          hx-swap="innerHTML"
+        >
+          Reveal
+        </button>
+      </div>
+      <div id="coach-loading" class="htmx-indicator loading-pill" aria-live="polite">
+        Coach is checking your idea…
+      </div>
+    </form>
+  </div>
+
+  <div id="resolution-slot" aria-live="polite"></div>
+</article>
