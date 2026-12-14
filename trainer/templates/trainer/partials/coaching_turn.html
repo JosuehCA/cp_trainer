@@ -1,0 +1,146 @@
+{% if error_message %}
+  <div class="alert-banner alert-warn" role="alert">
+    <strong>Coach paused:</strong> {{ error_message }}
+  </div>
+
+  <div id="composer-block" hx-swap-oob="outerHTML">
+    <form
+      id="attempt-form"
+      hx-post="/api/puzzles/{{ puzzle_id }}/attempt"
+      hx-target="#coaching-thread"
+      hx-swap="beforeend"
+      hx-indicator="#coach-loading"
+    >
+      <input type="hidden" name="attempt_number" id="attempt-number-input" value="{{ attempt_number }}">
+      <input type="hidden" name="history" id="attempt-history-input" value="{{ history_json }}">
+      <input type="hidden" name="blind_mode" value="{% if blind_mode %}1{% else %}0{% endif %}">
+      <input type="hidden" name="is_rated" value="{% if is_rated %}1{% else %}0{% endif %}">
+
+      <label class="field" for="answer-textarea">
+        <span class="field-label">What needs to happen at <code>// TODO - CODE HERE</code>?</span>
+        <textarea
+          id="answer-textarea"
+          name="answer"
+          rows="4"
+          maxlength="2000"
+          required
+        >{{ draft_answer }}</textarea>
+      </label>
+
+      <div class="action-row">
+        <button type="submit" class="btn-primary">Retry Submit</button>
+        <button
+          type="button"
+          class="btn-secondary"
+          id="hint-btn"
+          data-next-hint="1"
+          hx-post="/api/puzzles/{{ puzzle_id }}/hint"
+          hx-vals='js:{"hint_index": document.getElementById("hint-btn").dataset.nextHint}'
+          hx-target="#hints-area"
+          hx-swap="beforeend"
+        >
+          Hint
+        </button>
+        <button
+          type="button"
+          class="btn-ghost"
+          id="reveal-btn"
+          hx-post="/api/puzzles/{{ puzzle_id }}/reveal"
+          hx-vals='{"blind_mode": "{% if blind_mode %}1{% else %}0{% endif %}", "is_rated": "{% if is_rated %}1{% else %}0{% endif %}"}'
+          hx-target="#resolution-slot"
+          hx-swap="innerHTML"
+        >
+          Reveal
+        </button>
+      </div>
+      <div id="coach-loading" class="htmx-indicator loading-pill" aria-live="polite">
+        Coach is checking your idea…
+      </div>
+    </form>
+  </div>
+{% else %}
+  <div
+    class="turn-entry"
+    data-turn-attempt="{{ result.attempt_number }}"
+    data-turn-status="{{ result.status }}"
+    data-turn-user="{{ user_answer }}"
+    data-turn-coach="{{ result.feedback }}"
+  >
+    <div class="bubble bubble-user">
+      <span class="bubble-tag">You · Turn {{ result.attempt_number }}</span>
+      <p>{{ user_answer }}</p>
+    </div>
+    <div class="bubble bubble-coach status-{{ result.status }}">
+      <span class="bubble-tag">
+        Coach · {% if result.status == "solved" %}Solved!{% elif result.status == "partial" %}Close — refine this{% else %}Not quite{% endif %}
+      </span>
+      <p>{{ result.feedback }}</p>
+    </div>
+  </div>
+
+  {% if is_finished %}
+    <span class="turn-badge" id="turn-badge" hx-swap-oob="outerHTML">Finished</span>
+    <div id="composer-block" hx-swap-oob="outerHTML"></div>
+    <div id="resolution-slot" hx-swap-oob="innerHTML">
+      {% include "trainer/partials/resolution_card.html" %}
+    </div>
+  {% else %}
+    <span class="turn-badge" id="turn-badge" hx-swap-oob="outerHTML">Turn {{ next_attempt_number }} of {{ max_attempts }}</span>
+    <div id="composer-block" hx-swap-oob="outerHTML">
+      <form
+        id="attempt-form"
+        hx-post="/api/puzzles/{{ puzzle_id }}/attempt"
+        hx-target="#coaching-thread"
+        hx-swap="beforeend"
+        hx-indicator="#coach-loading"
+      >
+        <input type="hidden" name="attempt_number" id="attempt-number-input" value="{{ next_attempt_number }}">
+        <input type="hidden" name="history" id="attempt-history-input" value="{{ history_json }}">
+        <input type="hidden" name="blind_mode" value="{% if blind_mode %}1{% else %}0{% endif %}">
+        <input type="hidden" name="is_rated" value="{% if is_rated %}1{% else %}0{% endif %}">
+
+        <label class="field" for="answer-textarea">
+          <span class="field-label">Refine your idea (Turn {{ next_attempt_number }} of {{ max_attempts }})</span>
+          <textarea
+            id="answer-textarea"
+            name="answer"
+            rows="3"
+            maxlength="2000"
+            placeholder="Address the coach's point…"
+            required
+          ></textarea>
+        </label>
+
+        <div class="action-row">
+          <button type="submit" class="btn-primary">Submit Idea</button>
+          <button
+            type="button"
+            class="btn-secondary"
+            id="hint-btn"
+            data-next-hint="1"
+            hx-post="/api/puzzles/{{ puzzle_id }}/hint"
+            hx-vals='js:{"hint_index": document.getElementById("hint-btn").dataset.nextHint}'
+            hx-target="#hints-area"
+            hx-swap="beforeend"
+          >
+            Hint
+          </button>
+          <button
+            type="button"
+            class="btn-ghost"
+            id="reveal-btn"
+            hx-post="/api/puzzles/{{ puzzle_id }}/reveal"
+            hx-vals='{"blind_mode": "{% if blind_mode %}1{% else %}0{% endif %}", "is_rated": "{% if is_rated %}1{% else %}0{% endif %}"}'
+            hx-target="#resolution-slot"
+            hx-swap="innerHTML"
+          >
+            Reveal
+          </button>
+        </div>
+        <div id="coach-loading" class="htmx-indicator loading-pill" aria-live="polite">
+          Coach is checking your idea…
+        </div>
+      </form>
+    </div>
+  {% endif %}
+{% endif %}

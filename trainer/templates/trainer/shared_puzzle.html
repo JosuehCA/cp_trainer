@@ -1,0 +1,19 @@
+{% extends "trainer/base.html" %}
+
+{% block title %}Shared Puzzle {{ puzzle.id }} — CP Trainer{% endblock %}
+
+{% block content %}
+<div class="shared-banner">
+  <span>Shared Puzzle <code>/p/{{ puzzle.id }}</code></span>
+  <a href="/" class="btn-ghost btn-sm">Play Solo</a>
+</div>
+
+<section
+  id="puzzle-stage"
+  class="puzzle-stage"
+  data-shared-puzzle="1"
+  data-shared-puzzle-id="{{ puzzle.id }}"
+>
+  {% include "trainer/partials/puzzle_card.html" %}
+</section>
+{% endblock %}

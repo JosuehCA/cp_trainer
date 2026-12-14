@@ -1,0 +1,63 @@
+<section
+  class="resolution-card outcome-{{ outcome_kind }}"
+  data-resolution-card="1"
+  data-puzzle-id="{{ puzzle_id }}"
+  data-outcome-kind="{{ outcome_kind }}"
+  data-attempt-number="{{ attempt_number|default:0 }}"
+  data-is-rated="{% if is_rated %}1{% else %}0{% endif %}"
+  data-norm-difficulty="{{ resolution.normalized_difficulty }}"
+  data-platform-label="{{ resolution.platform_label }}"
+  data-original-url="{{ resolution.original_url }}"
+>
+  <header class="resolution-header">
+    <div>
+      <strong class="outcome-title">{{ outcome_label }}</strong>
+      <span class="rating-delta-badge" id="rating-delta-badge"></span>
+    </div>
+    <span class="badge badge-platform">{{ resolution.platform_label }}</span>
+  </header>
+
+  {% if resolution.topics %}
+  <div class="topic-list">
+    {% for tag in resolution.topics %}
+      <span class="topic-chip">{{ tag }}</span>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <div class="snippet-block">
+    <div class="snippet-header">
+      <span class="snippet-lang">Completed C++</span>
+    </div>
+    <pre class="code-box"><code class="language-cpp" data-completed-cpp="1">{{ resolution.completed_cpp }}</code></pre>
+  </div>
+
+  <div class="takeaway-box">
+    <h3>Why This Works</h3>
+    <p data-takeaway-text="1">{{ resolution.takeaway }}</p>
+  </div>
+
+  <div class="action-row resolution-actions">
+    <button type="button" class="btn-primary" id="next-puzzle-btn">Next Puzzle</button>
+    <button type="button" class="btn-secondary" data-share-path="/p/{{ puzzle_id }}">Share Puzzle</button>
+    <a class="btn-ghost" href="{{ resolution.original_url }}" target="_blank" rel="noopener noreferrer">
+      Original Problem ↗
+    </a>
+  </div>
+
+  <details class="report-details">
+    <summary>Report an issue with this puzzle</summary>
+    <form
+      class="report-form"
+      hx-post="/api/puzzles/{{ puzzle_id }}/report"
+      hx-swap="outerHTML"
+    >
+      <select name="reason" aria-label="Issue reason">
+        {% for val, label in report_reasons %}
+          <option value="{{ val }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn-secondary btn-sm">Flag Puzzle</button>
+    </form>
+  </details>
+</section>

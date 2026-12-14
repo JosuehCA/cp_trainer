@@ -1,0 +1,108 @@
+{% extends "trainer/base.html" %}
+
+{% block title %}Club Pack Builder — CP Trainer{% endblock %}
+
+{% block content %}
+<section class="card">
+  <h1>Create Club Mini-Pack</h1>
+  <p class="muted">
+    Build a 2–8 puzzle set and share one link in club chat. Students open and solve with zero login.
+  </p>
+
+  <form
+    id="pack-builder-form"
+    hx-post="/api/packs/preview"
+    hx-target="#pack-preview-area"
+    hx-swap="innerHTML"
+    hx-indicator="#pack-loading"
+  >
+    <input type="hidden" name="mode" value="practice">
+
+    {% if passphrase_required %}
+    <label class="field">
+      <span class="field-label">Club Officer Passphrase</span>
+      <input
+        type="password"
+        name="passphrase"
+        id="pack-passphrase"
+        autocomplete="current-password"
+        placeholder="Enter shared club passphrase"
+        required
+      >
+    </label>
+    {% endif %}
+
+    <label class="field">
+      <span class="field-label">Pack Title</span>
+      <input
+        type="text"
+        name="title"
+        id="pack-title"
+        value="Tuesday Warm-up"
+        maxlength="120"
+        required
+      >
+    </label>
+
+    <div class="filter-row">
+      <label class="field">
+        <span class="field-label">Platform</span>
+        <select name="platform" id="pack-platform">
+          <option value="both" selected>Both (CF + AtCoder)</option>
+          <option value="codeforces">Codeforces</option>
+          <option value="atcoder">AtCoder</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Puzzles</span>
+        <input
+          type="number"
+          name="count"
+          min="{{ min_pack_size }}"
+          max="{{ max_pack_size }}"
+          value="{{ default_pack_size }}"
+          required
+        >
+      </label>
+    </div>
+
+    <div class="filter-row">
+      <label class="field">
+        <span class="field-label">Difficulty</span>
+        <select name="band" id="pack-band">
+          <option value="all" selected>All ratings (Random)</option>
+          <option value="warmup">Warm-up (800–1100)</option>
+          <option value="club_core">Club Core (1100–1500)</option>
+          <option value="contest_solid">Contest Solid (1500–1900)</option>
+          <option value="hard">Hard (1900–2300)</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Topic</span>
+        <select name="topic">
+          <option value="random" selected>Random (all topics)</option>
+          {% for topic in allowed_topics %}
+            <option value="{{ topic }}">{{ topic }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+
+    <label class="checkbox-field" for="pack-blind">
+      <input type="checkbox" name="blind_mode" id="pack-blind" value="1">
+      <span>Hide ratings &amp; platforms for students (Blind pack)</span>
+    </label>
+
+    <div class="filter-actions">
+      <button type="submit" class="btn-primary btn-full">Generate Preview</button>
+      <div id="pack-loading" class="htmx-indicator loading-pill" aria-live="polite">
+        Building pack preview…
+      </div>
+    </div>
+  </form>
+</section>
+
+<section id="pack-preview-area" aria-live="polite"></section>
+{% endblock %}
