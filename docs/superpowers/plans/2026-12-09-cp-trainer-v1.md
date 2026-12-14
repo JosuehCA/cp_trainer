@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.12+, Django 5.x, `google-genai >= 3.5.0`, Pydantic v2, `dj-database-url`, `psycopg[binary]`, WhiteNoise, Gunicorn, HTMX, Highlight.js (C++ only), `pytest` + `pytest-django`.
 
-**Spec:** [2026-12-07-cp-trainer-design.md](file:///Users/josueh/Desktop/ideas/cp_trainer/docs/superpowers/specs/2026-12-07-cp-trainer-design.md)
+**Spec:** [2026-12-07-cp-trainer-design.md](../specs/2026-12-07-cp-trainer-design.md)
 
 ---
 
@@ -24,6 +24,7 @@
 - Opening shared `/p/<id>`, `/pack/<code>`, tapping **Hint**, and tapping **Reveal** must consume **0 runtime AI calls**.
 - Zero user accounts/logins for playing; `PACK_ADMIN_PASSPHRASE` gates `/packs/new` & pack preview/publish via constant-time `secrets.compare_digest` (open locally if env var unset).
 - Layered throttling sized for ~40 concurrent club students behind one school Wi-Fi NAT IP, plus DB-backed `DailyAIUsage` global daily cap.
+- **Lichess-style Rated vs. Practice mode:** **Rated mode** draws random-topic puzzles near `player_rating ± 150` (widening cleanly if exhausted) and updates local Elo (`K = 32`, starting at `800`); any manual difficulty band, custom min–max range, or specific topic runs in **Practice (Unrated)** mode with zero Elo change.
 - Automated tests run 100% offline and deterministically using `FakeLLMProvider` (zero live Gemini or network calls).
 - Git commits follow Conventional Commits on feature branch `feat/cp-trainer-v1`, staging exact file paths only (never commit directly to `main`).
 
@@ -68,12 +69,13 @@
 **Interfaces:**
 - Consumes: none (foundation task).
 - Produces:
-  - Constants in `trainer/config.py`: `CURRENT_PROMPT_VERSION: str`, `ALLOWED_TOPICS: tuple[str, ...]`, `DIFFICULTY_BANDS: dict[str, tuple[int, int]]`, `MAX_ATTEMPTS: int = 3`, `ELO_K_FACTOR: int = 32`, `DEFAULT_RATING: int = 1200`.
+  - Constants in `trainer/config.py`: `CURRENT_PROMPT_VERSION: str`, `ALLOWED_TOPICS: tuple[str, ...]`, `DIFFICULTY_BANDS: dict[str, tuple[int, int]]`, `MAX_ATTEMPTS: int = 3`, `ELO_K_FACTOR: int = 32`, `DEFAULT_RATING: int = 800`.
   - Django models in `trainer/models.py`: `SourceProblem`, `Puzzle`, `Pack`, `PackPuzzle`, `PuzzleReport`, `DailyAIUsage`.
   - Functions in `trainer/problem_bank.py`:
     - `normalize_atcoder_difficulty(raw_difficulty: int) -> int`
     - `is_text_only_problem(statement: str, tags: list[str] | None = None) -> bool`
-    - `ProblemFilter` dataclass (`platform: Literal["both", "codeforces", "atcoder"]`, `band: Literal["all", "warmup", "club_core", "contest_solid", "hard", "custom"]`, `min_rating: int | None`, `max_rating: int | None`, `topic: str | None`, `exclude_source_ids: set[int]`)
+    - `ProblemFilter` dataclass (`platform: Literal["both", "codeforces", "atcoder"]`, `band: Literal["rated", "all", "warmup", "club_core", "contest_solid", "hard", "custom"]`, `player_rating: int | None = None`, `min_rating: int | None = None`, `max_rating: int | None = None`, `topic: str | None = None`, `exclude_source_ids: set[int] = field(default_factory=set)`)
+    - Note on `band="rated"`: ignores topic (always random topic), filters `normalized_difficulty` to `[player_rating - 150, player_rating + 150]`, and if that narrow window is empty/exhausted widens to `±300` then full eligible pool so a player is never dead-ended.
     - `NoEligibleProblemError(Exception)` (with `reason: Literal["empty_atcoder_topic", "exhausted", "no_match"]`)
     - `draw_random_source_problem(filters: ProblemFilter, *, prompt_version: str = CURRENT_PROMPT_VERSION, rng: random.Random | None = None) -> SourceProblem`
     - `seed_starter_problems() -> int`
@@ -128,7 +130,7 @@ Expected: FAIL (`ImportError` / missing models & functions).
 - [ ] **Step 4: Implement `trainer/config.py`, `trainer/models.py`, migration, `trainer/data/starter_problems.json`, `trainer/problem_bank.py`, and management commands**
 
 Key details to pin:
-- `ALLOWED_TOPICS = ("dp", "graphs", "greedy", "binary_search", "math", "trees", "data_structures")`.
+- `ALLOWED_TOPICS` = all 36 official non-interactive Codeforces tags (exact lowercase strings): `("2-sat", "binary search", "bitmasks", "brute force", "chinese remainder theorem", "combinatorics", "communication", "constructive algorithms", "data structures", "dfs and similar", "divide and conquer", "dp", "dsu", "expression parsing", "fft", "flows", "games", "geometry", "graph matchings", "graphs", "greedy", "hashing", "implementation", "math", "matrices", "meet-in-the-middle", "number theory", "probabilities", "schedules", "shortest paths", "sortings", "string suffix structures", "strings", "ternary search", "trees", "two pointers")`. (`interactive` is excluded by Section 3's text-only eligibility rule.)
 - `DIFFICULTY_BANDS = {"warmup": (800, 1100), "club_core": (1100, 1500), "contest_solid": (1500, 1900), "hard": (1900, 2300)}`.
 - `normalize_atcoder_difficulty(raw_difficulty)`: piecewise/linear calibration mapping negative/0..400 → ~800..1050, 400..1600 → ~1050..1900, >1600 → `round(raw_difficulty + 300)` (clamped ≥ 800).
 - `Puzzle.id` and `Pack.code`: 8-char URL-safe random IDs (`secrets.token_urlsafe(6)[:8]` or Crockford/alphanumeric alphabet via `secrets.choice`). `Puzzle` has `UniqueConstraint` or index on `(source_problem, prompt_version)` while allowing multiple versions `1:N`.
@@ -160,7 +162,7 @@ git commit -m "feat: scaffold Django project, models, starter seed, and problem 
 **Interfaces:**
 - Consumes: `SourceProblem`, `normalize_atcoder_difficulty`, `is_text_only_problem`, `ALLOWED_TOPICS` from Task 1.
 - Produces:
-  - `map_cf_tags(raw_tags: list[str]) -> list[str]` (maps Codeforces tags like `"dp"`, `"graphs"`, `"dfs and similar"`, `"trees"`, `"greedy"`, `"binary search"`, `"math"`, `"number theory"`, `"data structures"` into `ALLOWED_TOPICS`).
+  - `map_cf_tags(raw_tags: list[str]) -> list[str]` (normalizes lowercase/whitespace and preserves every Codeforces tag in the 36-tag `ALLOWED_TOPICS` 1:1, dropping unknown tags or `interactive`).
   - `parse_open_r1_cf_row(row: dict) -> dict | None` (returns normalized `SourceProblem` field dict or `None` if missing `editorial`/`rating`, image-dependent, or interactive).
   - `parse_atcoder_code_contests_row(row: dict, kenkoooo_models: dict[str, dict], kenkoooo_problems: dict[str, dict]) -> dict | None` (matches AtCoder English statement + verified accepted C++ solution + Kenkoooo difficulty; returns normalized dict or `None` if missing English text, C++ solution, or difficulty, or image/interactive).
   - `upsert_source_problems(records: Iterable[dict]) -> tuple[int, int]` (returns `(created_count, updated_count)`).
@@ -170,8 +172,8 @@ git commit -m "feat: scaffold Django project, models, starter seed, and problem 
 
 ```python
 def test_parse_open_r1_cf_row_accepts_editorial_problem_and_maps_tags():
-    # Valid row with rating="1500", editorial present, tags=["dp", "binary search", "implementation"]
-    # -> returns dict with external_id="cf:1800E", raw_difficulty=1500, normalized_difficulty=1500, topics=["dp", "binary_search"]
+    # Valid row with rating="1500", editorial present, tags=["dp", "binary search", "implementation", "two pointers"]
+    # -> returns dict with external_id="cf:1800E", raw_difficulty=1500, normalized_difficulty=1500, topics=["dp", "binary search", "implementation", "two pointers"]
 
 def test_parse_open_r1_cf_row_rejects_missing_editorial_or_image_statement():
     # Empty editorial -> None; <img> in description -> None; non-numeric/missing rating -> None
@@ -297,7 +299,7 @@ git commit -m "feat: add AI engine with Pydantic schemas, prompts, and Gemini fa
 **Interfaces:**
 - Consumes: `SourceProblem`, `Puzzle`, `Pack`, `PackPuzzle`, `PuzzleReport`, `DailyAIUsage` (Task 1); `ProblemFilter`, `NoEligibleProblemError`, `draw_random_source_problem` (Task 1); `LLMProvider`, `generate_puzzle_from_source`, `evaluate_coaching_turn` (Task 3).
 - Produces (dataclasses & functions in `trainer/services.py`):
-  - `PublicPuzzleDTO` (id, source_problem_id, platform, platform_label, raw_difficulty, normalized_difficulty, brief, focus_prompt, cpp_snippet, blind_mode, hint_count=2, max_attempts=3 — **never contains `completed_cpp`, `takeaway`, or `rubric`**)
+  - `PublicPuzzleDTO` (id, source_problem_id, platform, platform_label, raw_difficulty, normalized_difficulty, brief, focus_prompt, cpp_snippet, blind_mode, is_rated, hint_count=2, max_attempts=3 — **never contains `completed_cpp`, `takeaway`, or `rubric`**)
   - `ResolutionDTO` (completed_cpp, takeaway, original_url, platform, platform_label, raw_difficulty, normalized_difficulty, topics)
   - `AttemptResultDTO` (attempt_number, status, feedback, missed_aspect, is_finished, resolution: `ResolutionDTO | None`)
   - `draw_puzzle(filters: ProblemFilter, *, blind_mode: bool = False, provider: LLMProvider, rng: random.Random | None = None) -> tuple[PublicPuzzleDTO, bool]` (second bool is `cache_hit`)
@@ -491,9 +493,9 @@ Expected: FAIL (`404` / missing `trainer.urls` & `trainer.views`).
 Important UX & security details to pin:
 - **Mobile-first dark UI (`app.css`):** `max-width: 640px` centered column, full-bleed on phones (375–430px), zero horizontal page overflow, horizontal scroll contained inside `<pre><code>` C++ block, ≥44px touch targets, clear visual highlight on `// TODO - CODE HERE`, high contrast for evening couch play.
 - **No Python snippet toggle anywhere** — C++ only.
-- **Filter controls on `/`:** Platform (`Both`, `Codeforces`, `AtCoder`), Difficulty (`All ratings`, `Warm-up 800–1100`, `Club Core 1100–1500`, `Contest Solid 1500–1900`, `Hard 1900–2300`, `Custom min–max` dynamically labeling native AtCoder scale when `Platform = AtCoder`), Topic (`Random` + `ALLOWED_TOPICS`), and **Blind mode ("Hide rating & platform")** checkbox.
+- **Filter controls on `/`:** Mode switch (**Rated** = auto-matched `your_rating ± 150`, random topic, updates local Elo; **Practice (Unrated)** = unlocks Difficulty selector [`All ratings`, `Warm-up 800–1100`, `Club Core 1100–1500`, `Contest Solid 1500–1900`, `Hard 1900–2300`, `Custom min–max` dynamically labeling native AtCoder scale when `Platform = AtCoder`] and compact Topic `<select>` dropdown with `Random` + all 36 `ALLOWED_TOPICS`), plus Platform (`Both`, `Codeforces`, `AtCoder`) and **Blind mode ("Hide rating & platform")** checkbox available in both modes.
 - **`app.js` local state (`localStorage`):**
-  - Solo rating (Elo `K=32`, starts `1200`, resettable; skips Elo penalty if puzzle was reported), daily streak, total solved, seen `source_problem_id`s (sent with `/api/puzzles/next` & `/api/puzzles/prefetch`), and per-puzzle local history map (`cp_puzzle_history[puzzleId] = { turns, hintsUsed, outcome, resolution }`).
+  - Solo rating (Elo `K=32`, starts `800`, updated **only** when `is_rated === true`, resettable; skips Elo penalty if puzzle was reported), daily streak, total solved, seen `source_problem_id`s (sent with `/api/puzzles/next` & `/api/puzzles/prefetch`), and per-puzzle local history map (`cp_puzzle_history[puzzleId] = { turns, hintsUsed, outcome, resolution }`).
   - On `/p/<puzzle_id>` load: checks `cp_puzzle_history[puzzleId]`; if present, restores the visitor's own saved attempts/resolution view with a **"Replay fresh"** button that clears only that puzzle's local entry and returns to Turn 1.
   - **Smart Prefetch:** fires `POST /api/puzzles/prefetch` *once* only after the player engages with the current puzzle (first Submit, Hint, or Reveal)—never on initial page load.
   - **Club Pack Runner (`/pack/<code>`):** tracks per-pack progress in `localStorage[packCode]`, resumes cleanly on refresh, and builds a Wordle-style copyable summary card (`Tuesday DP Warm-up — 3/4 Solved • 1.7 avg attempts`) with Web Share / clipboard copy.
