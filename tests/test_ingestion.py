@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from django.core.management import call_command
+
+from trainer.ingestion import (
+    map_cf_tags,
+    parse_atcoder_code_contests_row,
+    parse_open_r1_cf_row,
+    upsert_source_problems,
+)
+from trainer.models import SourceProblem
+from trainer.problem_bank import normalize_atcoder_difficulty
+
+
+def test_map_cf_tags_preserves_36_official_tags_and_drops_interactive():
+    mapped = map_cf_tags(["DP", "binary search", "two pointers", "interactive", "unknown-tag", "2-sat"])
+    assert mapped == ["2-sat", "binary search", "dp", "two pointers"]
+
+
+def test_parse_open_r1_cf_row_accepts_editorial_problem_and_maps_tags():
+    row = {
+        "contest_id": "1800",
+        "index": "E",
+        "title": "Unforgivable Curse",
+        "description": "There are N letters on a board. You can swap positions at distance k or k+1.",
+        "input_format": "1 <= n <= 2e5",
+        "time_limit": 1.0,
+        "memory_limit": 256.0,
+        "editorial": "Connect indices differing by k or k+1; every connected component can be freely permuted.",
+        "rating": "1500",
+        "tags": ["dp", "binary search", "implementation", "two pointers", "dsu"],
+    }
+    parsed = parse_open_r1_cf_row(row)
+    assert parsed is not None
+    assert parsed["external_id"] == "cf:1800E"
+    assert parsed["platform"] == SourceProblem.Platform.CODEFORCES
+    assert parsed["url"] == "https://codeforces.com/problemset/problem/1800/E"
+    assert parsed["raw_difficulty"] == 1500
+    assert parsed["normalized_difficulty"] == 1500
+    assert parsed["topics"] == ["binary search", "dp", "dsu", "implementation", "two pointers"]
+    assert "Time limit: 1.0s" in parsed["constraints_text"]
+
+
+def test_parse_open_r1_cf_row_rejects_missing_editorial_rating_or_image_statement():
+    base = {
+        "contest_id": "1800",
+        "index": "A",
+        "title": "Test",
+        "description": "Given N balls in a row.",
+        "editorial": "Sort and scan.",
+        "rating": "1200",
+        "tags": ["greedy"],
+    }
+    assert parse_open_r1_cf_row({**base, "editorial": ""}) is None
+    assert parse_open_r1_cf_row({**base, "rating": None}) is None
+    assert parse_open_r1_cf_row({**base, "rating": "unrated"}) is None
+    assert parse_open_r1_cf_row({**base, "description": "Look at <img src='x.png'>"}) is None
+    assert parse_open_r1_cf_row({**base, "tags": ["interactive"]}) is None
+
+
+def test_parse_atcoder_code_contests_row_joins_kenkoooo_and_extracts_cpp_solution():
+    kenkoooo_problems = {
+        "abc250_d": {
+            "id": "abc250_d",
+            "contest_id": "abc250",
+            "title": "D. 250-like Number",
+        }
+    }
+    kenkoooo_models = {
+        "abc250_d": {"difficulty": 650},
+    }
+    row = {
+        "source": 1,  # AtCoder in deepmind/code_contests
+        "name": "abc250_d. 250-like Number",
+        "description": "Problem Statement\nCount positive integers k <= N of the form p * q^3 where p < q are primes.\nConstraints\n1 <= N <= 10^18",
+        "solutions": {
+            "language": [1, 2],  # 1=Python, 2=C++
+            "solution": [
+                "print(42)",
+                "#include <bits/stdc++.h>\nusing namespace std;\nint main(){long long n;cin>>n;cout<<0;}",
+            ],
+        },
+    }
+    parsed = parse_atcoder_code_contests_row(row, kenkoooo_models, kenkoooo_problems)
+    assert parsed is not None
+    assert parsed["external_id"] == "ac:abc250_d"
+    assert parsed["platform"] == SourceProblem.Platform.ATCODER
+    assert parsed["url"] == "https://atcoder.jp/contests/abc250/tasks/abc250_d"
+    assert parsed["raw_difficulty"] == 650
+    assert parsed["normalized_difficulty"] == normalize_atcoder_difficulty(650)
+    assert "#include <bits/stdc++.h>" in parsed["reference_solution"]
+    assert parsed["topics"] == []
+
+
+def test_parse_atcoder_row_rejects_japanese_only_or_missing_cpp_or_missing_difficulty():
+    kenkoooo_problems = {
+        "abc250_d": {"id": "abc250_d", "contest_id": "abc250", "title": "D. 250-like Number"}
+    }
+    kenkoooo_models = {"abc250_d": {"difficulty": 650}}
+    valid = {
+        "source": 1,
+        "name": "abc250_d",
+        "description": "Count integers up to N satisfying the rule.",
+        "solutions": {"language": [2], "solution": ["int main(){return 0;}"]},
+    }
+    # Japanese-only description
+    assert (
+        parse_atcoder_code_contests_row(
+            {**valid, "description": "整数 N が与えられます。条件を満たす個数を求めよ。"},
+            kenkoooo_models,
+            kenkoooo_problems,
+        )
+        is None
+    )
+    # Python-only solution (no C++)
+    assert (
+        parse_atcoder_code_contests_row(
+            {**valid, "solutions": {"language": [1], "solution": ["print(1)"]}},
+            kenkoooo_models,
+            kenkoooo_problems,
+        )
+        is None
+    )
+    # Missing difficulty
+    assert parse_atcoder_code_contests_row(valid, {}, kenkoooo_problems) is None
+
+
+def test_upsert_source_problems_is_idempotent_and_preserves_existing_atcoder_topics(db):
+    record = {
+        "external_id": "ac:abc250_d",
+        "platform": SourceProblem.Platform.ATCODER,
+        "title": "250-like Number",
+        "url": "https://atcoder.jp/contests/abc250/tasks/abc250_d",
+        "statement": "Count integers k <= N of the form p * q^3.",
+        "constraints_text": "1 <= N <= 1e18",
+        "reference_solution": "int main() { return 0; }",
+        "raw_difficulty": 650,
+        "normalized_difficulty": normalize_atcoder_difficulty(650),
+        "topics": [],
+        "is_eligible": True,
+    }
+    created, updated = upsert_source_problems([record])
+    assert (created, updated) == (1, 0)
+
+    # Simulate lazy AI topic backfill on AtCoder problem
+    obj = SourceProblem.objects.get(external_id="ac:abc250_d")
+    obj.topics = ["binary search", "number theory"]
+    obj.save(update_fields=["topics"])
+
+    # Re-ingesting with empty topics must preserve the backfilled topics
+    created2, updated2 = upsert_source_problems([{**record, "title": "250-like Number (Updated)"}])
+    assert (created2, updated2) == (0, 1)
+    obj.refresh_from_db()
+    assert obj.title == "250-like Number (Updated)"
+    assert obj.topics == ["binary search", "number theory"]
+
+
+def test_ingest_management_command_reads_local_cf_jsonl(db, tmp_path: Path):
+    cf_file = tmp_path / "cf.jsonl"
+    cf_file.write_text(
+        json.dumps(
+            {
+                "contest_id": "1999",
+                "index": "C",
+                "title": "Showering",
+                "description": "Alex has n scheduled tasks during a day of length m and needs s minutes to shower.",
+                "input_format": "1 <= n <= 2e5",
+                "time_limit": 2.0,
+                "editorial": "Check gaps before first task, between adjacent tasks, and after last task.",
+                "rating": "800",
+                "tags": ["greedy", "sortings"],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    call_command("ingest", "--source", "codeforces", "--cf-file", str(cf_file))
+    obj = SourceProblem.objects.get(external_id="cf:1999C")
+    assert obj.topics == ["greedy", "sortings"]
+    assert obj.normalized_difficulty == 800
