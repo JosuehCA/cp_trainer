@@ -171,6 +171,127 @@ def test_gemini_provider_raises_rate_limit_error_when_both_models_429():
         provider.generate_structured("prompt", "sys", CoachReplySchema)
 
 
+class _ServerOverloadException(Exception):
+    status_code = 503
+
+
+class _TimeoutException(TimeoutError):
+    pass
+
+
+def test_gemini_provider_fails_over_on_timeout_and_503_high_demand():
+    valid_reply = json.dumps(
+        {
+            "status": "solved",
+            "feedback": "Clean O(N) idea!",
+            "missed_aspect": "none",
+        }
+    )
+    # 1. Failover on TimeoutError
+    client_to = _ScriptedInteractionsClient([_TimeoutException("read timed out"), valid_reply])
+    provider_to = GeminiProvider(
+        api_key="test-key",
+        primary_model="gemini-3.8-flash",
+        fallback_model="gemini-3.5-flash-lite",
+        client=client_to,
+        sleep_fn=lambda _: None,
+    )
+    reply_to = provider_to.generate_structured("prompt", "sys", CoachReplySchema)
+    assert reply_to.status == "solved"
+    assert [c["model"] for c in client_to.calls] == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+    # 2. Failover on HTTP 503 high demand
+    client_503 = _ScriptedInteractionsClient(
+        [_ServerOverloadException("503 high demand"), valid_reply]
+    )
+    provider_503 = GeminiProvider(
+        api_key="test-key",
+        primary_model="gemini-3.8-flash",
+        fallback_model="gemini-3.5-flash-lite",
+        client=client_503,
+        sleep_fn=lambda _: None,
+    )
+    reply_503 = provider_503.generate_structured("prompt", "sys", CoachReplySchema)
+    assert reply_503.status == "solved"
+    assert [c["model"] for c in client_503.calls] == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+
+def test_gemini_provider_cools_down_failing_primary_then_recovers():
+    valid_reply = json.dumps(
+        {"status": "partial", "feedback": "Check bounds.", "missed_aspect": "edge_case"}
+    )
+    now = {"t": 100.0}
+    client = _ScriptedInteractionsClient(
+        [
+            _TimeoutException("read timed out"),  # call 1 primary fails
+            valid_reply,  # call 1 fallback succeeds
+            valid_reply,  # call 2 skips straight to fallback during cooldown
+            valid_reply,  # call 3 after cooldown expires tries primary again
+        ]
+    )
+    provider = GeminiProvider(
+        api_key="test-key",
+        primary_model="gemini-3.8-flash",
+        fallback_model="gemini-3.5-flash-lite",
+        primary_cooldown_seconds=60.0,
+        client=client,
+        sleep_fn=lambda _: None,
+        clock=lambda: now["t"],
+    )
+    provider.generate_structured("p1", "s", CoachReplySchema)
+    now["t"] += 10.0
+    provider.generate_structured("p2", "s", CoachReplySchema)
+    now["t"] += 61.0
+    provider.generate_structured("p3", "s", CoachReplySchema)
+
+    assert [c["model"] for c in client.calls] == [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+    ]
+
+
+def test_gemini_provider_supports_comma_separated_fallback_chain():
+    valid_reply = json.dumps(
+        {"status": "solved", "feedback": "Nice!", "missed_aspect": "none"}
+    )
+    client = _ScriptedInteractionsClient(
+        [
+            _TimeoutException("read timed out"),
+            _ServerOverloadException("503 high demand"),
+            valid_reply,
+        ]
+    )
+    provider = GeminiProvider(
+        api_key="test-key",
+        primary_model="gemini-3.8-flash",
+        fallback_model="gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+        client=client,
+        sleep_fn=lambda _: None,
+    )
+    reply = provider.generate_structured("p", "s", CoachReplySchema)
+    assert reply.status == "solved"
+    assert [c["model"] for c in client.calls] == [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    ]
+
+
+def test_gemini_provider_disables_sdk_internal_retries_on_client_creation(monkeypatch):
+    captured = {}
+
+    def _fake_client(**kwargs):
+        captured.update(kwargs)
+        return _ScriptedInteractionsClient([])
+
+    monkeypatch.setattr("google.genai.Client", _fake_client)
+    provider = GeminiProvider(api_key="dummy-key")
+    provider._get_client()
+    assert captured["http_options"]["retry_options"]["attempts"] == 1
+
+
 def test_gemini_provider_passes_timeout_and_retries_on_empty_output():
     valid_reply = json.dumps(
         {
