@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-CURRENT_PROMPT_VERSION = "v1"
+CURRENT_PROMPT_VERSION = "v2"
 
 ALLOWED_TOPICS: tuple[str, ...] = (
     "2-sat",

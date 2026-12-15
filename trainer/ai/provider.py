@@ -79,6 +79,7 @@ class GeminiProvider:
         fallback_model: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
         max_concurrency: int = 4,
         timeout: float = 20.0,
+        thinking_level: str = "medium",
         primary_cooldown_seconds: float = 60.0,
         client: Any | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
@@ -94,6 +95,7 @@ class GeminiProvider:
         self.fallback_model = self.fallback_models[0] if self.fallback_models else ""
         self._semaphore = threading.Semaphore(max(1, max_concurrency))
         self._timeout = timeout
+        self._thinking_level = (thinking_level or "").strip()
         self._primary_cooldown_seconds = primary_cooldown_seconds
         self._primary_cooldown_until = 0.0
         self._client = client
@@ -125,18 +127,21 @@ class GeminiProvider:
         schema: dict[str, Any],
     ) -> str:
         client = self._get_client()
-        interaction = client.interactions.create(
-            model=model,
-            system_instruction=system_instruction,
-            input=prompt,
-            store=False,
-            timeout=self._timeout,
-            response_format={
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "system_instruction": system_instruction,
+            "input": prompt,
+            "store": False,
+            "timeout": self._timeout,
+            "response_format": {
                 "type": "text",
                 "mime_type": "application/json",
                 "schema": schema,
             },
-        )
+        }
+        if self._thinking_level:
+            kwargs["generation_config"] = {"thinking_level": self._thinking_level}
+        interaction = client.interactions.create(**kwargs)
         output_text = getattr(interaction, "output_text", None)
         return str(output_text or "")
 
@@ -297,5 +302,6 @@ def get_default_provider() -> LLMProvider:
                 fallback_model=settings.GEMINI_FALLBACK_MODEL,
                 max_concurrency=settings.AI_MAX_CONCURRENCY,
                 timeout=settings.AI_TIMEOUT_SECONDS,
+                thinking_level=settings.GEMINI_THINKING_LEVEL,
             )
         return _DEFAULT_PROVIDER

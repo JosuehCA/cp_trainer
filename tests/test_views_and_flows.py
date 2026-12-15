@@ -56,6 +56,8 @@ def test_no_solution_or_rubric_leaked_in_initial_or_partial_responses(
     assert resp.status_code == 200
     html = resp.content.decode("utf-8")
     assert "// TODO - CODE HERE" in html
+    assert "snippet-focus" not in html  # No initial guiding question spoiling the puzzle!
+    assert "What DP transition updates dp[i]" not in html
     assert "dp[i - 2]" not in html
     assert "captures the skip-or-take choice" not in html
     assert "rolling variables prev1" not in html

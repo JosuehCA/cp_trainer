@@ -117,6 +117,7 @@ GEMINI_FALLBACK_MODEL = (
     os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite,gemini-3.1-flash-lite").strip()
     or "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
 )
+GEMINI_THINKING_LEVEL = os.environ.get("GEMINI_THINKING_LEVEL", "medium").strip() or "medium"
 PACK_ADMIN_PASSPHRASE = os.environ.get("PACK_ADMIN_PASSPHRASE", "").strip()
 DAILY_AI_BUDGET = int(os.environ.get("DAILY_AI_BUDGET", "900"))
 CLIENT_AI_LIMIT_PER_MIN = int(os.environ.get("CLIENT_AI_LIMIT_PER_MIN", "12"))
