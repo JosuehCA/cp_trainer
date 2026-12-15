@@ -96,8 +96,9 @@ def test_no_solution_or_rubric_leaked_in_public_or_partial_attempt_dtos(db, make
     assert len(fetched.sample_tests) == 2
     assert fetched.sample_tests[0]["input"] == "3\n2 5 1"
     assert fetched.sample_tests[0]["output"] == "6"
-    assert "Sample 1" in fetched.sample_note
-    assert fetched.io_format
+    assert "Sample 1" in str(fetched.sample_note_html)
+    assert "There are N cakes" in str(fetched.statement_html)
+    assert fetched.time_limit == "2s"
 
     turn1 = submit_attempt(
         dto.id,

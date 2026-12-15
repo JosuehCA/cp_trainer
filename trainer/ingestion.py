@@ -14,6 +14,7 @@ from trainer.problem_bank import (
     normalize_atcoder_difficulty,
     normalize_topics,
 )
+from trainer.statement_formatter import is_picture_only_note
 
 HF_ROWS_API = "https://datasets-server.huggingface.co/rows"
 HF_PARQUET_API = "https://datasets-server.huggingface.co/parquet"
@@ -36,10 +37,16 @@ CF_PARQUET_COLUMNS = (
     "tags",
 )
 ATCODER_PARQUET_COLUMNS = ("source", "name", "description", "public_tests", "solutions")
+CODE_CONTESTS_CF_COLUMNS = ("source", "name", "description")
 
 MAX_STORED_SAMPLES = 4
 MAX_SAMPLE_CHARS = 2000
-MAX_SAMPLE_NOTE_CHARS = 1500
+MAX_SAMPLE_NOTE_CHARS = 3000
+
+_CODE_CONTESTS_CF_NAME_RE = re.compile(r"^(\d+)_([A-Za-z0-9]+)\.")
+_CODE_CONTESTS_NOTE_RE = re.compile(r"(?:^|\n)Note[ \t]*\n+(.*)\Z", re.DOTALL)
+_CODE_CONTESTS_INPUT_HEAD_RE = re.compile(r"(?:^|\n)Input[ \t]*\n+")
+_BROKEN_DOUBLE_LIST_RE = re.compile(r"(?:^|\n)- [^\n]+\n\n- ")
 
 _ATCODER_TASK_RE = re.compile(r"\b([a-z0-9]+_[a-z0-9_]+)\b", re.IGNORECASE)
 _CODE_CONTESTS_PREFIX_RE = re.compile(r"^p\d+\s+", re.IGNORECASE)
@@ -77,44 +84,87 @@ def _normalize_sample_block(text: Any) -> str:
 
 
 def clean_sample_note(raw_note: Any) -> str:
-    """Clean Codeforces $$$...$$$ LaTeX note prose into readable plain text."""
+    """Normalize Codeforces/code_contests sample note while preserving $$$ math for KaTeX."""
     if not raw_note:
         return ""
-    text = str(raw_note).replace("\r\n", "\n").replace("\r", "\n").strip()
+    text = str(raw_note).replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
     if not text:
         return ""
-    # Strip Codeforces $$$ delimiters
-    text = text.replace("$$$", "")
-    # Unwrap \text{...}, \mathrm{...}, \operatorname{...}, \mathbf{...}
-    text = re.sub(r"\\(?:text|mathrm|operatorname|mathbf|mathit|texttt)\{([^{}]*)\}", r"\1", text)
-    replacements = (
-        ("\\le ", "<= "),
-        ("\\leq", "<="),
-        ("\\le", "<="),
-        ("\\ge ", ">= "),
-        ("\\geq", ">="),
-        ("\\ge", ">="),
-        ("\\neq", "!="),
-        ("\\ne ", "!= "),
-        ("\\cdot", "*"),
-        ("\\times", "x"),
-        ("\\ldots", "..."),
-        ("\\dots", "..."),
-        ("\\rightarrow", "->"),
-        ("\\to ", "-> "),
-        ("\\bmod", "mod"),
-        ("\\,", " "),
-        ("\\;", " "),
-        ("\\!", ""),
-        ("\xa0", " "),
-    )
-    for src, dst in replacements:
-        text = text.replace(src, dst)
-    text = re.sub(r"[ \t]{2,}", " ", text)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    lines = [line.rstrip() for line in text.split("\n")]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if is_picture_only_note(text):
+        return ""
     if len(text) > MAX_SAMPLE_NOTE_CHARS:
         text = text[:MAX_SAMPLE_NOTE_CHARS].rstrip() + "..."
     return text
+
+
+def parse_code_contests_cf_patch(row: dict[str, Any]) -> dict[str, str] | None:
+    """Extract uncorrupted Codeforces Note & statement body from deepmind/code_contests (source=2)."""
+    source = row.get("source")
+    if source not in (2, "2", "CODEFORCES", "codeforces", "Codeforces"):
+        return None
+    name = str(row.get("name") or "").strip()
+    match = _CODE_CONTESTS_CF_NAME_RE.match(name)
+    if not match:
+        return None
+    description = str(row.get("description") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not description:
+        return None
+
+    external_id = f"cf:{match.group(1)}{match.group(2).upper()}"
+    note_match = _CODE_CONTESTS_NOTE_RE.search(description)
+    sample_note = clean_sample_note(note_match.group(1)) if note_match else ""
+
+    input_match = _CODE_CONTESTS_INPUT_HEAD_RE.search(description)
+    statement_body = description[: input_match.start()].strip() if input_match else ""
+
+    if not sample_note and not statement_body:
+        return None
+    return {
+        "external_id": external_id,
+        "sample_note": sample_note,
+        "statement": statement_body,
+    }
+
+
+def backfill_cf_from_code_contests(rows: Iterable[dict[str, Any]]) -> tuple[int, int]:
+    """Repair open-r1/codeforces scraped notes & broken double-list statements using deepmind/code_contests."""
+    existing_by_id = {
+        sp.external_id: sp
+        for sp in SourceProblem.objects.filter(platform=SourceProblem.Platform.CODEFORCES).only(
+            "id", "external_id", "statement", "sample_note"
+        )
+    }
+    notes_updated = 0
+    statements_repaired = 0
+
+    for row in rows:
+        patch = parse_code_contests_cf_patch(row)
+        if patch is None:
+            continue
+        sp = existing_by_id.get(patch["external_id"])
+        if sp is None:
+            continue
+
+        update_fields: list[str] = []
+        if patch["sample_note"] and patch["sample_note"] != sp.sample_note:
+            sp.sample_note = patch["sample_note"]
+            update_fields.append("sample_note")
+            notes_updated += 1
+        if (
+            patch["statement"]
+            and _BROKEN_DOUBLE_LIST_RE.search(sp.statement or "")
+            and not _BROKEN_DOUBLE_LIST_RE.search(patch["statement"])
+        ):
+            sp.statement = patch["statement"]
+            update_fields.append("statement")
+            statements_repaired += 1
+
+        if update_fields:
+            sp.save(update_fields=update_fields)
+
+    return notes_updated, statements_repaired
 
 
 def _extract_cf_examples(raw_examples: Any) -> list[dict[str, str]]:

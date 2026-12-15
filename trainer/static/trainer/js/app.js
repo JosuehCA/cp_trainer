@@ -121,6 +121,25 @@
     }
   }
 
+  function renderMath(root = document.body) {
+    if (!root || typeof window.renderMathInElement !== "function") return;
+    try {
+      window.renderMathInElement(root, {
+        delimiters: [
+          { left: "$$$$$$", right: "$$$$$$", display: true },
+          { left: "$$$", right: "$$$", display: false },
+          { left: "$$", right: "$$", display: true },
+          { left: "\\(", right: "\\)", display: false },
+          { left: "\\[", right: "\\]", display: true },
+        ],
+        ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "option"],
+        throwOnError: false,
+      });
+    } catch {
+      // Ignore KaTeX edge-case parse failures gracefully
+    }
+  }
+
   function updateStreakOnSolve(state) {
     const today = todayIso();
     if (state.lastSolvedDate === today) return;
@@ -528,6 +547,7 @@
 
         slot.innerHTML = "";
         slot.appendChild(sec);
+        renderMath(slot);
       }
     } else if (entry.turns && entry.turns.length > 0) {
       const nextTurn = Math.min(entry.turns.length + 1, 3);
@@ -771,6 +791,7 @@
 
     document.body.addEventListener("htmx:afterSwap", (evt) => {
       const target = evt.detail?.target || document;
+      renderMath(target);
 
       const activeCard = target.querySelector
         ? target.querySelector("#active-puzzle-card") ||
@@ -862,6 +883,7 @@
   document.addEventListener("DOMContentLoaded", () => {
     resumeFirstUnsolvedPackSlotIfDefaultUrl();
     syncHeaderStats();
+    renderMath(document.body);
     setupFilterControls();
     setupDialogAndGlobalClicks();
     setupHtmxLifecycle();

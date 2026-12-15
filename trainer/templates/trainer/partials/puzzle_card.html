@@ -27,19 +27,48 @@
     <button type="button" class="btn-ghost btn-sm" id="replay-fresh-btn">Replay fresh</button>
   </div>
 
-  <section class="puzzle-brief">
-    <h2>Problem Brief</h2>
-    <p>{{ puzzle.brief }}</p>
+  <section class="puzzle-statement">
+    <div class="statement-header">
+      <h2>{% if puzzle.blind_mode %}Problem{% else %}{{ puzzle.title }}{% endif %}</h2>
+      {% if puzzle.time_limit or puzzle.memory_limit %}
+        <div class="limits-row">
+          {% if puzzle.time_limit %}<span class="limit-pill">Time: {{ puzzle.time_limit }}</span>{% endif %}
+          {% if puzzle.memory_limit %}<span class="limit-pill">Memory: {{ puzzle.memory_limit }}</span>{% endif %}
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="statement-prose">
+      {{ puzzle.statement_html }}
+    </div>
+
+    {% if puzzle.constraints_html %}
+      <div class="statement-subblock">
+        <h3>Constraints</h3>
+        <div class="statement-prose">{{ puzzle.constraints_html }}</div>
+      </div>
+    {% endif %}
+
+    {% if puzzle.input_html %}
+      <div class="statement-subblock">
+        <h3>Input</h3>
+        <div class="statement-prose">{{ puzzle.input_html }}</div>
+      </div>
+    {% endif %}
+
+    {% if puzzle.output_html %}
+      <div class="statement-subblock">
+        <h3>Output</h3>
+        <div class="statement-prose">{{ puzzle.output_html }}</div>
+      </div>
+    {% endif %}
   </section>
 
-  {% if puzzle.io_format or puzzle.sample_tests %}
+  {% if puzzle.sample_tests or puzzle.sample_note_html %}
   <section class="samples-block" aria-label="Sample test cases">
     <div class="samples-header">
       <span class="samples-title">Sample Test Cases</span>
     </div>
-    {% if puzzle.io_format %}
-      <p class="sample-io-format">{{ puzzle.io_format }}</p>
-    {% endif %}
     {% if puzzle.sample_tests %}
       <div class="samples-list">
         {% for sample in puzzle.sample_tests %}
@@ -59,10 +88,10 @@
         {% endfor %}
       </div>
     {% endif %}
-    {% if puzzle.sample_note %}
+    {% if puzzle.sample_note_html %}
       <details class="sample-note-details">
         <summary>Sample explanation</summary>
-        <p class="sample-note-body">{{ puzzle.sample_note }}</p>
+        <div class="sample-note-body statement-prose">{{ puzzle.sample_note_html }}</div>
       </details>
     {% endif %}
   </section>

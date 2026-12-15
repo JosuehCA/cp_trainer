@@ -6,8 +6,10 @@ from pathlib import Path
 from django.core.management import call_command
 
 from trainer.ingestion import (
+    backfill_cf_from_code_contests,
     map_cf_tags,
     parse_atcoder_code_contests_row,
+    parse_code_contests_cf_patch,
     parse_open_r1_cf_row,
     upsert_source_problems,
 )
@@ -53,8 +55,7 @@ def test_parse_open_r1_cf_row_accepts_editorial_problem_and_maps_tags():
         {"input": "1\n6 3\ntalant\natltna", "output": "YES"},
         {"input": "1\n3 3\nabc\ncba", "output": "NO"},
     ]
-    assert "$$$" not in parsed["sample_note"]
-    assert "n <= 6" in parsed["sample_note"]
+    assert "$$$n \\le 6$$$" in parsed["sample_note"]
 
 
 def test_parse_open_r1_cf_row_rejects_missing_editorial_rating_or_image_statement():
@@ -162,6 +163,46 @@ def test_parse_atcoder_code_contests_row_matches_real_code_contests_name_format(
         {"input": "1", "output": "a"},
         {"input": "2", "output": "aa\nab"},
     ]
+
+
+def test_backfill_cf_from_code_contests_restores_dropped_note_heading_and_broken_statement(
+    db, make_source_problem
+):
+    sp = make_source_problem(
+        external_id="cf:1487B",
+        title="Cat Cycle",
+        statement="Intro\n\n- bullet 1\n\n- bullet 2 dropped heading",
+        sample_note="In the first cases n = 2:\n\n- hour 1: A=2, B=1\n\n- hour 1: A=3, B=1",
+    )
+    cc_row = {
+        "source": 2,
+        "name": "1487_B. Cat Cycle",
+        "description": (
+            "Suppose you are living with two cats: A and B.\n\n"
+            "  * Cat A starts at n.\n"
+            "  * Cat B starts at 1.\n\n"
+            "Input\n\nTwo integers n and k.\n\n"
+            "Output\n\nOne integer.\n\n"
+            "Example\n\nInput\n\n1\n3 2\n\nOutput\n\n3\n\n"
+            "Note\n\n"
+            "In the first cases n = 2:\n\n"
+            "  * hour 1: A=2, B=1\n\n"
+            "If n = 3 then:\n"
+            "  * hour 1: A=3, B=1\n"
+        ),
+    }
+    patch = parse_code_contests_cf_patch(cc_row)
+    assert patch is not None
+    assert patch["external_id"] == "cf:1487B"
+    assert "If n = 3 then:" in patch["sample_note"]
+
+    notes_updated, stmts_repaired = backfill_cf_from_code_contests([cc_row])
+    assert notes_updated == 1
+    assert stmts_repaired == 1
+
+    sp.refresh_from_db()
+    assert "If n = 3 then:" in sp.sample_note
+    assert "Suppose you are living with two cats" in sp.statement
 
 
 def test_iter_hf_parquet_rows_reads_only_requested_columns_from_local_parquet(tmp_path: Path):
