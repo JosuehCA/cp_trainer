@@ -249,7 +249,7 @@ def seed_starter_problems(data_path: Path = STARTER_DATA_PATH) -> int:
             if platform == SourceProblem.Platform.ATCODER and raw_diff is not None
             else int(row["normalized_difficulty"])
         )
-        _, created = SourceProblem.objects.get_or_create(
+        problem, created = SourceProblem.objects.get_or_create(
             external_id=row["external_id"],
             defaults={
                 "platform": platform,
@@ -257,6 +257,8 @@ def seed_starter_problems(data_path: Path = STARTER_DATA_PATH) -> int:
                 "url": row["url"],
                 "statement": row["statement"],
                 "constraints_text": row.get("constraints_text", ""),
+                "sample_tests": row.get("sample_tests", []),
+                "sample_note": row.get("sample_note", ""),
                 "reference_solution": row["reference_solution"],
                 "raw_difficulty": raw_diff,
                 "normalized_difficulty": norm_diff,
@@ -266,6 +268,11 @@ def seed_starter_problems(data_path: Path = STARTER_DATA_PATH) -> int:
         )
         if created:
             created_count += 1
+        elif not problem.sample_tests and row.get("sample_tests"):
+            problem.sample_tests = row["sample_tests"]
+            if not problem.sample_note and row.get("sample_note"):
+                problem.sample_note = row["sample_note"]
+            problem.save(update_fields=["sample_tests", "sample_note"])
     return created_count
 
 

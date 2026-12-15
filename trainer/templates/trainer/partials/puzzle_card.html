@@ -32,12 +32,41 @@
     <p>{{ puzzle.brief }}</p>
   </section>
 
-  <section class="snippet-block">
-    <div class="snippet-header">
-      <span class="snippet-lang">C++</span>
+  {% if puzzle.io_format or puzzle.sample_tests %}
+  <section class="samples-block" aria-label="Sample test cases">
+    <div class="samples-header">
+      <span class="samples-title">Sample Test Cases</span>
     </div>
-    <pre class="code-box"><code class="language-cpp">{{ puzzle.cpp_snippet }}</code></pre>
+    {% if puzzle.io_format %}
+      <p class="sample-io-format">{{ puzzle.io_format }}</p>
+    {% endif %}
+    {% if puzzle.sample_tests %}
+      <div class="samples-list">
+        {% for sample in puzzle.sample_tests %}
+          <div class="sample-case">
+            <span class="sample-case-label">Sample {{ forloop.counter }}</span>
+            <div class="sample-grid">
+              <div class="sample-col">
+                <span class="sample-col-tag">Input</span>
+                <pre class="sample-pre"><code>{{ sample.input }}</code></pre>
+              </div>
+              <div class="sample-col">
+                <span class="sample-col-tag">Output</span>
+                <pre class="sample-pre"><code>{{ sample.output }}</code></pre>
+              </div>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    {% endif %}
+    {% if puzzle.sample_note %}
+      <details class="sample-note-details">
+        <summary>Sample explanation</summary>
+        <p class="sample-note-body">{{ puzzle.sample_note }}</p>
+      </details>
+    {% endif %}
   </section>
+  {% endif %}
 
   <section id="hints-area" class="hints-area" aria-live="polite"></section>
 
@@ -57,13 +86,13 @@
       <input type="hidden" name="is_rated" value="{% if puzzle.is_rated %}1{% else %}0{% endif %}">
 
       <label class="field" for="answer-textarea">
-        <span class="field-label">Your solution (or what goes at <code>// TODO - CODE HERE</code>)</span>
+        <span class="field-label">Your approach / algorithm</span>
         <textarea
           id="answer-textarea"
           name="answer"
           rows="4"
           maxlength="2000"
-          placeholder="Explain the idea in plain English, pseudocode, or math shorthand…"
+          placeholder="Explain your algorithm in plain English, pseudocode, or math shorthand…"
           required
         ></textarea>
       </label>

@@ -105,7 +105,7 @@ Two Python stack options were also weighed (after ruling out Node/TypeScript/Rea
 ### 5.2 Anatomy of a Puzzle Screen
 1. **Top bar:** Platform & difficulty badge (`CF 1500` or `AtCoder 950 (Green)`—hidden when Blind mode is enabled, showing `Blind Mode` instead), and attempt indicator (`Turn 1 of 3`). Topic tags are **hidden by default** in Random mode to avoid spoiling the algorithm **[Architect's call]**.
 2. **Distilled Problem Brief [User-decided]:** 2–4 concise sentences that keep concrete problem context and premise (e.g., *"There are N cakes, a party starts at time X, and Y people each need..."*) along with key variable constraints (`N ≤ 2×10⁵`, `2s`), explicit test-case / sum-of-N bounds **only when** the original problem has multiple test cases, and an optional 1-line mini-example—never prescribing a required Big-O complexity, never bloated lore.
-3. **Partial C++ Snippet [User-decided]:** A clean, syntax-highlighted ~10–25 line C++ skeleton establishing the framing, with **one clearly marked gap** (`// TODO - CODE HERE`) and **no upfront guiding/spoiler question** (hints and coaching feedback handle guidance only when needed).
+3. **Official Sample Test Cases [User-decided]:** Verbatim contest **Sample Input / Output** pairs (up to 3, sourced directly from `open-r1/codeforces` `examples` and `deepmind/code_contests` `public_tests` so answers are never hallucinated), paired with a concise 1–2 line plain-text **I/O Format** legend and an optional collapsed **`Sample explanation`** disclosure when Codeforces provides a `note`. No partial C++ skeleton or upfront guiding question (zero spoilers).
 4. **Open-Ended Answer Composer [User-decided]:** Multi-line mobile text box accepting plain English, rough pseudocode, or math shorthand. No exact C++ syntax or variable-name matching required.
 5. **Action controls [Architect's call]:**
    - **Submit** (evaluates the answer via HTMX without reloading the page)
@@ -124,8 +124,7 @@ Two Python stack options were also weighed (after ruling out Node/TypeScript/Rea
 ### 5.4 Resolution View
 Shown on `solved`, `revealed`, or after Attempt 3:
 - **Outcome banner:** e.g., `Solved in 1 attempt`, `Solved in 2 attempts (1 hint)`, or `Solution Revealed`, plus rating delta (in solo mode) and the revealed platform/difficulty badge if Blind mode was enabled.
-- **Completed C++ Snippet:** Full C++ snippet with the previously missing lines filled in and highlighted.
-- **Key Takeaway:** 2–4 concise sentences explaining *why* the missing step works and its time/space complexity.
+- **Solution Idea [User-decided: pure problem solving, no code]:** 3–5 concise sentences explaining the core observation, step-by-step algorithm, important edge cases, and time/space complexity (no C++ boilerplate).
 - **Actions:**
   - **Original Problem Link:** Opens the official Codeforces or AtCoder problem URL in a new tab.
   - **Share Puzzle:** Copies `/p/:puzzleId` to clipboard (or triggers native mobile Web Share sheet).

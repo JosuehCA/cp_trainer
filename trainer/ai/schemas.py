@@ -6,19 +6,19 @@ from pydantic import BaseModel, Field, field_validator
 
 from trainer.config import ALLOWED_TOPICS_SET
 
-TODO_MARKER = "// TODO - CODE HERE"
-
 
 class PuzzleRubricSchema(BaseModel):
-    core_insight: str = Field(description="The core algorithmic observation or transition required.")
-    required_complexity: str = Field(description="Target time/space complexity required by constraints.")
+    core_insight: str = Field(description="The core algorithmic observation or approach required.")
+    required_complexity: str = Field(
+        description="Slowest asymptotic complexity that passes the real C++ time limit (~10^8 ops/sec)."
+    )
     common_mistakes: list[str] = Field(
         default_factory=list,
         description="Common misconceptions, off-by-ones, or TLE traps.",
     )
     valid_alternatives: list[str] = Field(
         default_factory=list,
-        description="Other algorithmically valid approaches that also satisfy the constraints.",
+        description="Other algorithmically valid passing approaches (including slower ones that still AC).",
     )
 
     @field_validator("core_insight", "required_complexity")
@@ -32,26 +32,29 @@ class PuzzleRubricSchema(BaseModel):
 
 class GeneratedPuzzleSchema(BaseModel):
     brief: str = Field(
-        description="2-4 concise sentences keeping concrete problem premise, constraints, and multi-test-case bounds ONLY if present."
+        description=(
+            "2-4 concise plain-text sentences keeping concrete problem premise, constraints, time limit, "
+            "and multi-test-case / sum-of-N bounds ONLY if present. Never prescribe a Big-O complexity."
+        )
     )
-    focus_prompt: str = Field(
+    io_format: str = Field(
         default="",
-        description="Leave empty string ''; do not include an upfront guiding question.",
+        description=(
+            "1-2 crisp plain-text lines explaining what each line of the official sample Input and Output represents "
+            "(e.g., 'Input: n, then n integers s_1..s_n.\\nOutput: minimum taxis needed.')."
+        ),
     )
     topics: list[str] = Field(
         description="1 to 3 official Codeforces topic tags from the allowed list."
     )
-    cpp_snippet: str = Field(
-        description="10-25 line C++ skeleton containing exactly one '// TODO - CODE HERE' gap."
-    )
-    completed_cpp: str = Field(
-        description="Complete C++ snippet with the missing step filled in (no TODO marker)."
-    )
     hints: list[str] = Field(
-        description="Exactly 2 progressive hints: [0]=direction/technique nudge, [1]=structural clue."
+        description="Exactly 2 progressive hints: [0]=direction/observation nudge, [1]=core structural clue."
     )
     takeaway: str = Field(
-        description="2-4 concise sentences explaining why the missing step works and its complexity."
+        description=(
+            "3-5 concise plain-text sentences giving a complete conceptual algorithmic walkthrough: "
+            "key observation, step-by-step algorithm, important edge cases, and time/space complexity (no C++ code)."
+        )
     )
     rubric: PuzzleRubricSchema
 
@@ -63,21 +66,10 @@ class GeneratedPuzzleSchema(BaseModel):
             raise ValueError("Text field must not be empty.")
         return cleaned
 
-    @field_validator("cpp_snippet")
+    @field_validator("io_format")
     @classmethod
-    def _must_contain_todo_marker(cls, value: str) -> str:
-        if TODO_MARKER not in value:
-            raise ValueError(f"cpp_snippet must contain exact marker '{TODO_MARKER}'.")
-        return value.strip("\n")
-
-    @field_validator("completed_cpp")
-    @classmethod
-    def _must_not_contain_todo_marker(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("completed_cpp must not be empty.")
-        if TODO_MARKER in value:
-            raise ValueError(f"completed_cpp must not contain '{TODO_MARKER}'.")
-        return value.strip("\n")
+    def _clean_io_format(cls, value: str) -> str:
+        return (value or "").strip()
 
     @field_validator("hints")
     @classmethod

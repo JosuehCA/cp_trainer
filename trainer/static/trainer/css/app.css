@@ -437,7 +437,8 @@ a:focus-visible {
   margin-bottom: 0.9rem;
 }
 
-.snippet-block {
+/* Official sample test cases */
+.samples-block {
   margin-bottom: 0.9rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -445,45 +446,122 @@ a:focus-visible {
   background: #0d1117;
 }
 
-.snippet-header {
+.samples-header {
   display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.55rem 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5rem 0.75rem;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
 }
 
-.snippet-lang {
-  font-size: 0.72rem;
+.samples-title {
+  font-size: 0.74rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--accent);
   font-weight: 700;
 }
 
-.code-box {
+.sample-io-format {
   margin: 0;
-  padding: 0.75rem;
-  overflow-x: auto;
+  padding: 0.55rem 0.75rem;
   font-size: 0.84rem;
-  line-height: 1.5;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  background: rgba(31, 38, 48, 0.45);
+  white-space: pre-line;
+}
+
+.samples-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.7rem 0.75rem;
+}
+
+.sample-case {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.sample-case + .sample-case {
+  padding-top: 0.65rem;
+  border-top: 1px solid rgba(48, 54, 61, 0.75);
+}
+
+.sample-case-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.sample-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+@media (max-width: 420px) {
+  .sample-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sample-col {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.sample-col-tag {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 0.25rem 0.55rem;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.sample-pre {
+  margin: 0;
+  padding: 0.5rem 0.6rem;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 220px;
+  white-space: pre;
   -webkit-overflow-scrolling: touch;
 }
 
-.code-box code {
-  background: transparent !important;
-  padding: 0 !important;
+.sample-note-details {
+  border-top: 1px solid var(--border);
+  padding: 0.5rem 0.75rem;
+  background: rgba(22, 27, 34, 0.7);
+  font-size: 0.86rem;
 }
 
-.todo-highlight-line {
-  display: inline-block;
-  width: 100%;
-  background: rgba(210, 153, 34, 0.22);
-  border-left: 3px solid var(--warn);
-  padding-left: 0.4rem;
-  color: #f2cc60;
-  font-weight: 700;
+.sample-note-details summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+  padding: 0.2rem 0;
+  user-select: none;
+}
+
+.sample-note-body {
+  margin: 0.45rem 0 0.15rem;
+  color: var(--muted);
+  white-space: pre-line;
+  line-height: 1.5;
 }
 
 /* Hints & coaching bubbles */

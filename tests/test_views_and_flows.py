@@ -55,11 +55,15 @@ def test_no_solution_or_rubric_leaked_in_initial_or_partial_responses(
     )
     assert resp.status_code == 200
     html = resp.content.decode("utf-8")
-    assert "// TODO - CODE HERE" in html
-    assert "snippet-focus" not in html  # No initial guiding question spoiling the puzzle!
-    assert "What DP transition updates dp[i]" not in html
-    assert "dp[i - 2]" not in html
-    assert "captures the skip-or-take choice" not in html
+    assert "Sample Test Cases" in html
+    assert "3\n2 5 1" in html
+    assert "Sample explanation" in html  # Collapsed details toggle shown when sample_note exists
+    assert "<details class=\"sample-note-details\">" in html
+    assert "// TODO - CODE HERE" not in html  # No C++ snippet spoiler!
+    assert "language-cpp" not in html
+    assert "snippet-focus" not in html
+    assert "dp[i-2]" not in html
+    assert "Define dp[i] as the best score" not in html
     assert "rolling variables prev1" not in html
 
     # Extract puzzle ID from rendered data-puzzle-id attribute
@@ -77,16 +81,17 @@ def test_no_solution_or_rubric_leaked_in_initial_or_partial_responses(
     assert resp_t1.status_code == 200
     html_t1 = resp_t1.content.decode("utf-8")
     assert "watch out for O(N^2)" in html_t1
-    assert "dp[i - 2]" not in html_t1
-    assert "captures the skip-or-take choice" not in html_t1
+    assert "dp[i-2]" not in html_t1
+    assert "Define dp[i] as the best score" not in html_t1
 
-    # Reveal unlocks completed_cpp, takeaway, and original URL (0 extra AI calls)
+    # Reveal unlocks Solution Idea (no C++ code) and original URL (0 extra AI calls)
     calls_before = len(provider.calls)
     resp_rev = client.post(f"/api/puzzles/{puzzle_id}/reveal", {"blind_mode": "0"})
     assert resp_rev.status_code == 200
     html_rev = resp_rev.content.decode("utf-8")
-    assert "dp[i - 2]" in html_rev
-    assert "captures the skip-or-take choice" in html_rev
+    assert "Solution Idea" in html_rev
+    assert "Completed C++" not in html_rev
+    assert "Define dp[i] as the best score" in html_rev
     assert "https://codeforces.com/problemset/problem/" in html_rev
     assert len(provider.calls) == calls_before
 
@@ -94,7 +99,12 @@ def test_no_solution_or_rubric_leaked_in_initial_or_partial_responses(
 def test_blind_mode_hides_platform_and_rating_until_resolution(
     client, db, make_source_problem, override_fake_provider
 ):
-    make_source_problem(external_id="cf:1750K", raw_difficulty=1750, normalized_difficulty=1750)
+    make_source_problem(
+        external_id="cf:1750K",
+        raw_difficulty=1750,
+        normalized_difficulty=1750,
+        sample_note="",
+    )
     override_fake_provider(FakeLLMProvider())
 
     resp = client.post(
@@ -104,6 +114,7 @@ def test_blind_mode_hides_platform_and_rating_until_resolution(
     assert resp.status_code == 200
     html = resp.content.decode("utf-8")
     assert "Blind Mode" in html
+    assert "Sample explanation" not in html
     assert "CF 1750" not in html
     assert "1750" not in html  # Must not leak raw/normalized rating even in data-* attributes!
 

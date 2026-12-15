@@ -87,12 +87,17 @@ def test_no_solution_or_rubric_leaked_in_public_or_partial_attempt_dtos(db, make
     dto, _ = draw_puzzle(ProblemFilter(platform="both", band="all"), provider=provider)
     public_fields = {f.name for f in dataclasses.fields(PublicPuzzleDTO)}
     assert "completed_cpp" not in public_fields
+    assert "cpp_snippet" not in public_fields
     assert "takeaway" not in public_fields
     assert "rubric" not in public_fields
 
     fetched = get_public_puzzle(dto.id)
     assert fetched.id == dto.id
-    assert "// TODO - CODE HERE" in fetched.cpp_snippet
+    assert len(fetched.sample_tests) == 2
+    assert fetched.sample_tests[0]["input"] == "3\n2 5 1"
+    assert fetched.sample_tests[0]["output"] == "6"
+    assert "Sample 1" in fetched.sample_note
+    assert fetched.io_format
 
     turn1 = submit_attempt(
         dto.id,
@@ -133,7 +138,8 @@ def test_submit_attempt_unlocks_resolution_on_solved_or_attempt_3(db, make_sourc
     )
     assert res_solved.is_finished is True
     assert res_solved.resolution is not None
-    assert "dp[i - 2]" in res_solved.resolution.completed_cpp
+    assert not hasattr(res_solved.resolution, "completed_cpp")
+    assert "dp[i-2]" in res_solved.resolution.takeaway
     assert res_solved.resolution.original_url == src.url
 
     provider_miss = FakeLLMProvider(
@@ -167,7 +173,7 @@ def test_hint_and_reveal_make_zero_ai_calls(db, make_source_problem):
     resolution = reveal_puzzle(dto.id)
 
     assert h1 and h2 and h1 != h2
-    assert "dp[i - 2]" in resolution.completed_cpp
+    assert "dp[i-2]" in resolution.takeaway
     assert len(provider.calls) == calls_before
     assert DailyAIUsage.objects.get(date=timezone.localdate()).total_calls == usage_before
 
