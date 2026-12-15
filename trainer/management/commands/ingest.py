@@ -7,7 +7,9 @@ from django.core.management.base import BaseCommand, CommandError
 from trainer.ingestion import (
     ATCODER_PARQUET_COLUMNS,
     CF_PARQUET_COLUMNS,
+    CODE_CONTESTS_CF_COLUMNS,
     _build_kenkoooo_title_indexes,
+    backfill_cf_from_code_contests,
     fetch_kenkoooo_metadata,
     iter_hf_parquet_rows,
     iter_jsonl_file,
@@ -23,9 +25,9 @@ class Command(BaseCommand):
     def add_arguments(self, parser) -> None:
         parser.add_argument(
             "--source",
-            choices=["codeforces", "atcoder", "all"],
+            choices=["codeforces", "codeforces-notes", "atcoder", "all"],
             default="all",
-            help="Which platform(s) to ingest.",
+            help="Which platform(s) to ingest (codeforces-notes repairs CF notes/statements from deepmind/code_contests).",
         )
         parser.add_argument(
             "--limit",
@@ -78,6 +80,19 @@ class Command(BaseCommand):
             total_created += c
             total_updated += u
             self.stdout.write(f"Codeforces: +{c} created, {u} updated (from {len(parsed_cf)} eligible).")
+
+        if source in ("codeforces-notes", "all"):
+            self.stdout.write("Backfilling uncorrupted Codeforces notes from deepmind/code_contests Parquet...")
+            cf_cc_rows = iter_hf_parquet_rows(
+                "deepmind/code_contests",
+                columns=CODE_CONTESTS_CF_COLUMNS,
+                where_sql="source = 2",
+                limit=limit,
+            )
+            notes_fixed, stmts_fixed = backfill_cf_from_code_contests(cf_cc_rows)
+            self.stdout.write(
+                f"Codeforces notes backfill: {notes_fixed} notes updated, {stmts_fixed} broken statements repaired."
+            )
 
         if source in ("atcoder", "all"):
             self.stdout.write("Fetching Kenkoooo AtCoder problem metadata & difficulty ratings...")

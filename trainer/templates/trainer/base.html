@@ -9,8 +9,11 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}CP Trainer{% endblock %}</title>
   <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css" crossorigin="anonymous">
   <link rel="stylesheet" href="{% static 'trainer/css/app.css' %}">
   <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js" defer crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/contrib/auto-render.min.js" defer crossorigin="anonymous"></script>
   <script src="{% static 'trainer/js/app.js' %}" defer></script>
 </head>
 <body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}' data-default-rating="{{ default_rating|default:800 }}" data-elo-k="{{ elo_k_factor|default:32 }}">

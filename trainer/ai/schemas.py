@@ -31,19 +31,6 @@ class PuzzleRubricSchema(BaseModel):
 
 
 class GeneratedPuzzleSchema(BaseModel):
-    brief: str = Field(
-        description=(
-            "2-4 concise plain-text sentences keeping concrete problem premise, constraints, time limit, "
-            "and multi-test-case / sum-of-N bounds ONLY if present. Never prescribe a Big-O complexity."
-        )
-    )
-    io_format: str = Field(
-        default="",
-        description=(
-            "1-2 crisp plain-text lines explaining what each line of the official sample Input and Output represents "
-            "(e.g., 'Input: n, then n integers s_1..s_n.\\nOutput: minimum taxis needed.')."
-        ),
-    )
     topics: list[str] = Field(
         description="1 to 3 official Codeforces topic tags from the allowed list."
     )
@@ -52,24 +39,19 @@ class GeneratedPuzzleSchema(BaseModel):
     )
     takeaway: str = Field(
         description=(
-            "3-5 concise plain-text sentences giving a complete conceptual algorithmic walkthrough: "
+            "3-5 concise sentences giving a complete conceptual algorithmic walkthrough: "
             "key observation, step-by-step algorithm, important edge cases, and time/space complexity (no C++ code)."
         )
     )
     rubric: PuzzleRubricSchema
 
-    @field_validator("brief", "takeaway")
+    @field_validator("takeaway")
     @classmethod
     def _non_empty_text(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
-            raise ValueError("Text field must not be empty.")
+            raise ValueError("takeaway must not be empty.")
         return cleaned
-
-    @field_validator("io_format")
-    @classmethod
-    def _clean_io_format(cls, value: str) -> str:
-        return (value or "").strip()
 
     @field_validator("hints")
     @classmethod

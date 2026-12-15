@@ -20,8 +20,6 @@ from trainer.models import Puzzle
 
 def _valid_puzzle_dict(**overrides):
     data = {
-        "brief": "There are N cakes arriving at a party starting at time X. Pick the max number of cakes within budget B. Constraints: N <= 2e5, 2s.",
-        "io_format": "Input: N, B, then N cake costs.\nOutput: maximum number of cakes.",
         "topics": ["greedy", "data structures"],
         "hints": [
             "Think about greedily taking items and undoing the worst one when over budget.",
@@ -44,33 +42,23 @@ def test_coach_reply_schema_places_verification_trace_before_status():
     assert props.index("verification_trace") < props.index("status")
 
 
-def test_generated_puzzle_schema_v3_has_no_cpp_snippet_and_accepts_io_format():
+def test_generated_puzzle_schema_v4_omits_statement_rewrite_and_code_fields():
     from trainer.config import CURRENT_PROMPT_VERSION
 
-    assert CURRENT_PROMPT_VERSION == "v3"
+    assert CURRENT_PROMPT_VERSION == "v4"
     schema_props = set(GeneratedPuzzleSchema.model_json_schema()["properties"].keys())
-    assert "cpp_snippet" not in schema_props
-    assert "completed_cpp" not in schema_props
-    assert "focus_prompt" not in schema_props
-    assert "io_format" in schema_props
-
-    no_io = _valid_puzzle_dict()
-    no_io.pop("io_format")
-    parsed = GeneratedPuzzleSchema.model_validate(no_io)
-    assert parsed.io_format == ""
+    assert schema_props == {"topics", "hints", "takeaway", "rubric"}
 
 
-def test_generated_puzzle_schema_enforces_two_hints_non_empty_text_and_allowed_topics():
+def test_generated_puzzle_schema_enforces_two_hints_non_empty_takeaway_and_allowed_topics():
     parsed = GeneratedPuzzleSchema.model_validate(
         _valid_puzzle_dict(topics=["DP", "binary search", "not_a_real_tag"])
     )
     assert parsed.topics == ["binary search", "dp"]
 
-    # Empty brief or takeaway -> ValidationError
+    # Empty takeaway -> ValidationError
     with pytest.raises(ValidationError):
-        GeneratedPuzzleSchema.model_validate(_valid_puzzle_dict(brief="   "))
-    with pytest.raises(ValidationError):
-        GeneratedPuzzleSchema.model_validate(_valid_puzzle_dict(takeaway=""))
+        GeneratedPuzzleSchema.model_validate(_valid_puzzle_dict(takeaway="   "))
 
     # Wrong hint count (1 or 3) -> ValidationError
     with pytest.raises(ValidationError):
@@ -329,26 +317,24 @@ def test_gemini_provider_passes_timeout_and_retries_on_empty_output():
     assert all(call["timeout"] == 27.5 for call in client.calls)
 
 
-def test_prompts_require_grounded_brief_no_code_and_accept_valid_alternatives(
+def test_prompts_pass_verbatim_statement_no_code_and_accept_valid_alternatives(
     db, make_source_problem
 ):
     src = make_source_problem(
-        statement="There are N cakes and a party starts at time X.",
+        statement="There are N cakes and a party starts at time X. Cat B won't return to skipped spot x.",
         reference_solution="Editorial: use regret greedy with a max-heap.",
     )
     sys_gen, user_gen = build_puzzle_generator_prompts(src)
-    assert "no code snippets" in sys_gen.lower()
+    assert "do not rewrite the statement" in sys_gen.lower()
     assert "// TODO - CODE HERE" not in sys_gen
-    assert "concrete" in sys_gen.lower() or "premise" in sys_gen.lower()
-    assert "multiple test cases" in sys_gen.lower()
-    assert "single test case" in sys_gen.lower()
-    assert "never prescribe a required big-o" in sys_gen.lower()
     assert "regret greedy" in user_gen
+    assert "won't return to skipped spot x" in user_gen
     assert "Sample 1:" in user_gen
 
     puzzle = Puzzle.objects.create(
         source_problem=src,
-        prompt_version="v3",
+        prompt_version="v4",
+        brief=src.title,
         **_valid_puzzle_dict(),
     )
     sys_coach, user_coach = build_coach_prompts(
@@ -363,6 +349,7 @@ def test_prompts_require_grounded_brief_no_code_and_accept_valid_alternatives(
     assert "// TODO - CODE HERE" not in sys_coach
     assert "10^8" in sys_coach
     assert "not optimal" in sys_coach.lower() or "sub-optimal" in sys_coach.lower()
+    assert "won't return to skipped spot x" in user_coach
     assert "regret greedy" in user_coach
     assert "Sample 1:" in user_coach
     assert "Attempt 2 of 3" in user_coach
@@ -377,14 +364,13 @@ def test_tasks_round_trip_with_fake_provider(db, make_source_problem):
         ),
     )
     generated = generate_puzzle_from_source(src, fake)
-    assert generated.io_format
+    assert len(generated.hints) == 2
     assert generated.takeaway
 
     puzzle = Puzzle.objects.create(
         source_problem=src,
-        prompt_version="v3",
-        brief=generated.brief,
-        io_format=generated.io_format,
+        prompt_version="v4",
+        brief=src.title,
         hints=generated.hints,
         takeaway=generated.takeaway,
         rubric=generated.rubric.model_dump(),

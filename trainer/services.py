@@ -7,6 +7,7 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
+from django.utils.safestring import SafeString
 
 from trainer.ai.provider import LLMProvider
 from trainer.ai.tasks import evaluate_coaching_turn, generate_puzzle_from_source
@@ -25,6 +26,7 @@ from trainer.models import (
     SourceProblem,
 )
 from trainer.problem_bank import ProblemFilter, draw_random_source_problem, normalize_topics
+from trainer.statement_formatter import format_source_problem
 
 
 class PuzzleNotFoundError(Exception):
@@ -47,10 +49,16 @@ class PublicPuzzleDTO:
     platform_label: str
     raw_difficulty: int | None
     normalized_difficulty: int
-    brief: str
-    io_format: str
+    title: str
+    time_limit: str
+    memory_limit: str
+    statement_html: SafeString
+    constraints_html: SafeString
+    input_html: SafeString
+    output_html: SafeString
     sample_tests: list[dict[str, str]]
-    sample_note: str
+    sample_note_html: SafeString
+    brief: str
     blind_mode: bool
     is_rated: bool
     hint_count: int = 2
@@ -82,6 +90,7 @@ def _to_public_dto(
     puzzle: Puzzle, *, blind_mode: bool = False, is_rated: bool = False
 ) -> PublicPuzzleDTO:
     src = puzzle.source_problem
+    formatted = format_source_problem(src)
     raw_samples = src.sample_tests or []
     samples = [
         {"input": str(s.get("input", "")), "output": str(s.get("output", ""))}
@@ -95,10 +104,16 @@ def _to_public_dto(
         platform_label=src.platform_badge,
         raw_difficulty=src.raw_difficulty,
         normalized_difficulty=src.normalized_difficulty,
-        brief=puzzle.brief,
-        io_format=puzzle.io_format,
+        title=src.title,
+        time_limit=formatted.time_limit,
+        memory_limit=formatted.memory_limit,
+        statement_html=formatted.statement_html,
+        constraints_html=formatted.constraints_html,
+        input_html=formatted.input_html,
+        output_html=formatted.output_html,
         sample_tests=samples,
-        sample_note=src.sample_note or "",
+        sample_note_html=formatted.sample_note_html,
+        brief=formatted.preview_text,
         blind_mode=blind_mode,
         is_rated=is_rated,
         hint_count=len(puzzle.hints or []),
@@ -169,8 +184,8 @@ def _get_or_generate_puzzle_for_source(
         puzzle = Puzzle.objects.create(
             source_problem=source,
             prompt_version=prompt_version,
-            brief=generated.brief,
-            io_format=generated.io_format,
+            brief=source.title,
+            io_format="",
             focus_prompt="",
             cpp_snippet="",
             completed_cpp="",

@@ -248,8 +248,6 @@ class FakeLLMProvider:
             if self._puzzle_factory is not None:
                 return self._puzzle_factory(prompt)  # type: ignore[return-value]
             return GeneratedPuzzleSchema(
-                brief="There are N items in a row with values a_i. Choose a subset maximizing total score without picking adjacent items. Constraints: N <= 2e5, 2s.",
-                io_format="Input: N, then N integers a_1..a_N.\nOutput: maximum total score.",
                 topics=["dp"],
                 hints=[
                     "At each index i, you either skip item i or take it and skip i-1.",

@@ -20,31 +20,20 @@ def _format_samples_for_prompt(sample_tests: list[dict[str, str]] | None) -> str
 def build_puzzle_generator_prompts(source: SourceProblem) -> tuple[str, str]:
     allowed_topics_str = ", ".join(ALLOWED_TOPICS)
     system_instruction = (
-        "You are an expert competitive programming problem curator creating 1-3 minute phone-friendly conceptual "
-        "problem-solving puzzles (NO code snippets anywhere).\n"
+        "You are an expert competitive programming coach preparing metadata (hints, conceptual walkthrough, "
+        "tags, and grading rubric) for a real contest problem.\n"
+        "The player ALREADY sees the verbatim official problem statement, Input/Output specification, constraints, "
+        "and sample test cases—so you do NOT rewrite the statement and you do NOT output C++ code snippets.\n"
         "Rules:\n"
-        "1. Do NOT output code snippets or spoil the algorithm/data structure in the brief or io_format. The player "
-        "sees ONLY your distilled brief, io_format, and the official contest sample test cases.\n"
-        "2. brief must be 2-4 crisp plain-text sentences preserving the concrete problem premise/context (e.g., "
-        "N cakes, party starts at X, cities/roads) plus exact key variable bounds and time limit—"
-        "never a hollow abstract formula, never multi-paragraph contest lore, and NEVER prescribe a required Big-O "
-        "complexity (like 'in O(1) time' or 'in O(n log n) time') in the brief; state only the variable bounds and time limit.\n"
-        "   TEST-CASE CONSTRAINT RULE: If the original problem has multiple test cases (e.g. t or T test cases), "
-        "you MUST explicitly state the test-case constraint in brief (including any sum-of-N bound such as "
-        "'t <= 10^4 test cases, sum of n <= 2*10^5' or 't <= 1000 test cases' if independent). "
-        "If the original problem has only a single test case, do NOT mention test cases at all. "
-        "Write constraints in plain text (e.g., n <= 10^5), never raw LaTeX ($...$ or \\le).\n"
-        "3. io_format must be 1-2 crisp plain-text lines explaining what each line of the official sample Input and "
-        "Output represents so the player can read the sample test cases immediately without the full statement "
-        "(e.g., 'Input: n, then n integers s_1..s_n.\\nOutput: minimum number of taxis.'). No raw LaTeX.\n"
-        "4. Ground your hints, takeaway, and rubric strictly in the provided reference editorial or accepted solution "
+        "1. Ground your hints, takeaway, and rubric strictly in the provided reference editorial or accepted solution "
         "so there are zero hallucinated observations or wrong edge cases.\n"
-        "5. Provide exactly 2 progressive hints: Hint 1 nudges the key observation/direction without spoiling the "
+        "2. Provide exactly 2 progressive hints: Hint 1 nudges the key observation/direction without spoiling the "
         "solution; Hint 2 gives the core structural clue without giving away the complete walkthrough.\n"
-        "6. takeaway must be 3-5 concise plain-text sentences explaining the full conceptual solution idea "
-        "(core observation, step-by-step algorithm, important edge cases, and time/space complexity)—NO C++ boilerplate.\n"
-        f"7. Choose 1-3 topics strictly from this allowed list: {allowed_topics_str}.\n"
-        "8. In rubric.required_complexity, state the SLOWEST asymptotic complexity that still passes the real C++ time "
+        "3. takeaway must be 3-5 concise sentences explaining the full conceptual solution idea "
+        "(core observation, step-by-step algorithm, important edge cases, and time/space complexity)—NO C++ boilerplate. "
+        "Write math cleanly in plain text (e.g., O(n log n), n <= 10^5) rather than raw LaTeX.\n"
+        f"4. Choose 1-3 topics strictly from this allowed list: {allowed_topics_str}.\n"
+        "5. In rubric.required_complexity, state the SLOWEST asymptotic complexity that still passes the real C++ time "
         "limit (~10^8 ops/sec) — NEVER claim 'O(1) required' or 'O(log n) required' when O(n) easily passes "
         "(e.g., for single-test n <= 10^5 in 2s, write 'O(n) or better passes (~10^5 ops); optimal is O(1)'). "
         "List valid passing alternative approaches (including slower ones that still AC)."
@@ -55,11 +44,11 @@ def build_puzzle_generator_prompts(source: SourceProblem) -> tuple[str, str]:
         f"Source Problem: {source.title} ({source.external_id})\n"
         f"Platform: {source.platform} | Difficulty: {source.platform_badge}\n"
         f"Existing Tags: {', '.join(source.topics) if source.topics else '(none — infer 1-3 from allowed list)'}\n\n"
-        f"Original Statement:\n{source.statement[:4000]}\n\n"
-        f"Constraints & I/O Format:\n{source.constraints_text[:1200] or '(see statement)'}\n\n"
+        f"Official Statement:\n{source.statement[:4500]}\n\n"
+        f"Input/Output & Constraints:\n{source.constraints_text[:1500] or '(see statement)'}\n\n"
         f"Official Sample Test Cases:\n{samples_block}\n\n"
         f"Reference Editorial / Accepted Solution:\n{source.reference_solution[:5000]}\n\n"
-        "Generate the structured JSON puzzle now."
+        "Generate the structured JSON hints, conceptual takeaway, topics, and rubric now."
     )
     return system_instruction, user_prompt
 
@@ -118,15 +107,15 @@ def build_coach_prompts(
         else "(none)"
     )
 
-    samples_block = _format_samples_for_prompt(puzzle.source_problem.sample_tests)
+    src = puzzle.source_problem
+    samples_block = _format_samples_for_prompt(src.sample_tests)
     user_prompt = (
         f"Attempt {attempt_number} of {MAX_ATTEMPTS}\n\n"
-        f"Problem Brief:\n{puzzle.brief}\n\n"
-        f"I/O Format:\n{puzzle.io_format or '(see constraints)'}\n\n"
+        f"Official Problem Statement ({src.title}):\n{src.statement[:4500]}\n\n"
+        f"Input/Output & Constraints:\n{src.constraints_text[:1500] or '(see statement)'}\n\n"
         f"Official Sample Test Cases:\n{samples_block}\n\n"
-        f"Original Problem Constraints:\n{puzzle.source_problem.constraints_text[:1000] or '(see brief)'}\n\n"
         f"Private Grading Rubric:\n{json.dumps(puzzle.rubric, ensure_ascii=False)}\n\n"
-        f"Reference Solution Context:\n{puzzle.source_problem.reference_solution[:2500]}\n\n"
+        f"Reference Solution Context:\n{src.reference_solution[:2500]}\n\n"
         f"Prior Turns:\n{history_block}\n\n"
         f"Latest Player Answer:\n{user_answer}\n\n"
         "Evaluate the latest player answer as structured JSON."

@@ -115,6 +115,7 @@ def test_blind_mode_hides_platform_and_rating_until_resolution(
     html = resp.content.decode("utf-8")
     assert "Blind Mode" in html
     assert "Sample explanation" not in html
+    assert "<h2>Problem</h2>" in html
     assert "CF 1750" not in html
     assert "1750" not in html  # Must not leak raw/normalized rating even in data-* attributes!
 
