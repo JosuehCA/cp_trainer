@@ -50,25 +50,35 @@ def build_coach_prompts(
 ) -> tuple[str, str]:
     is_final = attempt_number >= MAX_ATTEMPTS
     spoiler_rule = (
-        "This is the final attempt. If still not solved, give a brief, encouraging 1-2 sentence wrap-up "
-        "explaining what was missing; the app will reveal the completed snippet immediately after."
+        "This is the final attempt. If still genuinely wrong or incomplete, state the concrete counterexample or "
+        "exact missing piece in 1-2 direct sentences (no patronizing filler); the app will reveal the solution next."
         if is_final
         else "NEVER reveal the final formula, code, or answer on this attempt if status is partial or incorrect. "
-        "Instead, give 1-3 concise Socratic sentences pinpointing the exact flaw, counterexample, or complexity bottleneck "
-        "and invite the player to refine their idea."
+        "Instead, give 1-2 direct, peer-to-peer sentences stating ONLY the verified concrete counterexample "
+        "(e.g. input -> what their logic produces vs optimal) or the exact missing step/complexity bottleneck."
     )
 
     system_instruction = (
-        "You are a sharp, encouraging competitive programming coach grading an open-ended phone answer.\n"
-        "Rules:\n"
-        "1. Players type plain English, rough pseudocode, or math shorthand on a phone. Grade algorithmic soundness "
-        "and complexity—NEVER nitpick C++ syntax, semicolons, or variable names.\n"
-        "2. Mark status='solved' (missed_aspect='none') whenever the player captures the core algorithmic insight "
-        "and fits the constraints—INCLUDING valid alternative approaches that differ from the editorial!\n"
-        "3. Mark status='partial' when the player is on the right track but misses a crucial detail, edge case, or "
-        "time/space optimization (e.g., O(N^2) idea when N <= 2e5). Mark status='incorrect' when off-track or vague.\n"
-        f"4. {spoiler_rule}\n"
-        "5. Keep feedback tight (1-3 sentences max) so it reads cleanly on a phone."
+        "You are a sharp, rigorous competitive programming judge and training partner—NOT a lecturing teacher.\n"
+        "The goal is training, not forcing one textbook method. Follow these rules strictly:\n"
+        "1. Accept plain English, rough pseudocode, or math shorthand. NEVER nitpick syntax, variable names, "
+        "or minor phone-typing slips (e.g. writing '< 4' instead of '<= 4' when the intent is clearly packing up "
+        "to capacity 4—if the algorithm is otherwise sound, mark status='solved' and mention the tiny boundary note in one clause).\n"
+        "2. The partial C++ snippet is only one framing of the solution. Mark status='solved' (missed_aspect='none') "
+        "immediately whenever the player EITHER (a) correctly specifies the missing '// TODO - CODE HERE' logic OR "
+        "(b) describes a complete alternative algorithm for the problem (such as sorting + greedy two-pointers in "
+        "O(N log N) instead of O(N) frequency counting) that is mathematically correct and passes the constraints.\n"
+        "3. MANDATORY COUNTEREXAMPLE CHECK BEFORE REJECTING: Use verification_trace FIRST to trace the player's "
+        "EXACT algorithm step-by-step on a small tricky test input and verify time/space complexity. NEVER reject "
+        "with vague claims like 'make sure it handles all combinations' or 'fails on complex packing'. You may ONLY "
+        "mark 'partial' or 'incorrect' if you write down an explicit failing input (showing what the player's exact "
+        "steps output vs the true optimal answer), an explicit TLE/MLE violation, or if the player gave almost no "
+        "algorithm at all. Otherwise you MUST mark status='solved'!\n"
+        "4. Mark status='partial' only when a genuine core piece is missing or a verified concrete counterexample/TLE "
+        "breaks the approach. Mark status='incorrect' only when off-track or broken on a verified counterexample.\n"
+        f"5. {spoiler_rule}\n"
+        "6. Tone: concise and peer-level (1-2 sentences max). On 'solved', confirm AC cleanly in 1 short sentence "
+        "without lecturing. Never say 'Don't worry' or tell the player to study the reference snippet."
     )
 
     history_block = (

@@ -16,10 +16,30 @@ from trainer.problem_bank import (
 )
 
 HF_ROWS_API = "https://datasets-server.huggingface.co/rows"
+HF_PARQUET_API = "https://datasets-server.huggingface.co/parquet"
 KENKOOOO_PROBLEMS_URL = "https://kenkoooo.com/atcoder/resources/problems.json"
 KENKOOOO_MODELS_URL = "https://kenkoooo.com/atcoder/resources/problem-models.json"
 
+CF_PARQUET_COLUMNS = (
+    "contest_id",
+    "index",
+    "title",
+    "description",
+    "input_format",
+    "time_limit",
+    "memory_limit",
+    "editorial",
+    "rating",
+    "tags",
+)
+ATCODER_PARQUET_COLUMNS = ("source", "name", "description", "solutions")
+
 _ATCODER_TASK_RE = re.compile(r"\b([a-z0-9]+_[a-z0-9_]+)\b", re.IGNORECASE)
+_CODE_CONTESTS_PREFIX_RE = re.compile(r"^p\d+\s+", re.IGNORECASE)
+_STANDARD_ATCODER_CONTEST_RE = re.compile(
+    r"^atcoder\s+(beginner|regular|grand)\s+contest\s+(\d+)$", re.IGNORECASE
+)
+_TITLE_INDEX_PREFIX_RE = re.compile(r"^[a-z0-9]+\.\s*", re.IGNORECASE)
 _JAPANESE_CHAR_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 _ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 _CPP_LANGUAGE_VALUES = {2, "2", "cpp", "c++", "cpp17", "cpp20", "gnu c++"}
@@ -84,8 +104,48 @@ def parse_open_r1_cf_row(row: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _normalize_title_key(text: str) -> str:
+    stripped = _TITLE_INDEX_PREFIX_RE.sub("", text.strip())
+    return " ".join(stripped.lower().split())
+
+
+def _derive_standard_contest_id(contest_title: str) -> str | None:
+    match = _STANDARD_ATCODER_CONTEST_RE.match(" ".join(contest_title.strip().split()))
+    if not match:
+        return None
+    kind = match.group(1).lower()
+    num = int(match.group(2))
+    prefix = {"beginner": "abc", "regular": "arc", "grand": "agc"}[kind]
+    return f"{prefix}{num:03d}"
+
+
+def _build_kenkoooo_title_indexes(
+    kenkoooo_problems: dict[str, dict[str, Any]],
+) -> tuple[dict[tuple[str, str], str], dict[str, str | None]]:
+    by_contest_and_name: dict[tuple[str, str], str] = {}
+    by_unique_name: dict[str, str | None] = {}
+    for task_id, meta in kenkoooo_problems.items():
+        contest_id = str(meta.get("contest_id") or "").strip().lower()
+        raw_name = str(meta.get("name") or meta.get("title") or "").strip()
+        if not raw_name:
+            continue
+        name_key = _normalize_title_key(raw_name)
+        if not name_key:
+            continue
+        if contest_id:
+            by_contest_and_name[(contest_id, name_key)] = task_id
+        if name_key in by_unique_name:
+            by_unique_name[name_key] = None  # Ambiguous across contests
+        else:
+            by_unique_name[name_key] = task_id
+    return by_contest_and_name, by_unique_name
+
+
 def _extract_atcoder_task_id(
-    row: dict[str, Any], kenkoooo_problems: dict[str, dict[str, Any]]
+    row: dict[str, Any],
+    kenkoooo_problems: dict[str, dict[str, Any]],
+    *,
+    title_indexes: tuple[dict[tuple[str, str], str], dict[str, str | None]] | None = None,
 ) -> str | None:
     for candidate_key in ("task_id", "problem_id", "id", "name"):
         val = str(row.get(candidate_key) or "").strip()
@@ -97,7 +157,26 @@ def _extract_atcoder_task_id(
         match = _ATCODER_TASK_RE.search(lowered)
         if match and match.group(1) in kenkoooo_problems:
             return match.group(1)
-    return None
+
+    # Handle deepmind/code_contests format: "p02613 AtCoder Beginner Contest 173 - Judge Status Summary"
+    raw_name = str(row.get("name") or "").strip()
+    if not raw_name:
+        return None
+    cleaned = _CODE_CONTESTS_PREFIX_RE.sub("", raw_name).strip()
+    if " - " not in cleaned:
+        return None
+    contest_title, problem_title = cleaned.split(" - ", 1)
+    name_key = _normalize_title_key(problem_title)
+    if not name_key:
+        return None
+
+    by_contest_and_name, by_unique_name = (
+        title_indexes if title_indexes is not None else _build_kenkoooo_title_indexes(kenkoooo_problems)
+    )
+    derived_contest = _derive_standard_contest_id(contest_title)
+    if derived_contest and (derived_contest, name_key) in by_contest_and_name:
+        return by_contest_and_name[(derived_contest, name_key)]
+    return by_unique_name.get(name_key)
 
 
 def _extract_cpp_solution(solutions: Any) -> str | None:
@@ -121,6 +200,8 @@ def parse_atcoder_code_contests_row(
     row: dict[str, Any],
     kenkoooo_models: dict[str, dict[str, Any]],
     kenkoooo_problems: dict[str, dict[str, Any]],
+    *,
+    title_indexes: tuple[dict[tuple[str, str], str], dict[str, str | None]] | None = None,
 ) -> dict[str, Any] | None:
     source = row.get("source")
     # deepmind/code_contests Source enum: 1=CODECHEF, 2=CODEFORCES, 5=ATCODER
@@ -133,7 +214,7 @@ def parse_atcoder_code_contests_row(
     if not is_text_only_problem(description, []):
         return None
 
-    task_id = _extract_atcoder_task_id(row, kenkoooo_problems)
+    task_id = _extract_atcoder_task_id(row, kenkoooo_problems, title_indexes=title_indexes)
     if not task_id:
         return None
 
@@ -245,6 +326,70 @@ def iter_hf_dataset_rows(
                 if fetched >= limit:
                     break
             offset += len(rows)
+
+
+def fetch_hf_parquet_urls(
+    dataset: str,
+    *,
+    config: str = "default",
+    split: str = "train",
+    timeout: float = 30.0,
+) -> list[str]:
+    with httpx.Client(timeout=timeout) as client:
+        response = client.get(HF_PARQUET_API, params={"dataset": dataset})
+        response.raise_for_status()
+    files = response.json().get("parquet_files") or []
+    return [
+        str(f["url"])
+        for f in files
+        if f.get("config") == config and f.get("split") == split and f.get("url")
+    ]
+
+
+def iter_hf_parquet_rows(
+    dataset: str,
+    *,
+    columns: Iterable[str],
+    config: str = "default",
+    split: str = "train",
+    where_sql: str = "",
+    limit: int = 500,
+    parquet_urls: list[str] | None = None,
+    timeout: float = 30.0,
+) -> Iterator[dict[str, Any]]:
+    """Stream only the requested lightweight columns from HuggingFace Parquet shards via DuckDB."""
+    import duckdb
+
+    col_list = list(columns)
+    select_expr = ", ".join(f'"{c}"' for c in col_list)
+    where_clause = f" WHERE {where_sql}" if where_sql.strip() else ""
+    urls = (
+        list(parquet_urls)
+        if parquet_urls is not None
+        else fetch_hf_parquet_urls(dataset, config=config, split=split, timeout=timeout)
+    )
+
+    con = duckdb.connect()
+    yielded = 0
+    try:
+        for url in urls:
+            if limit > 0 and yielded >= limit:
+                break
+            remaining = (limit - yielded) if limit > 0 else 0
+            limit_clause = f" LIMIT {int(remaining)}" if remaining > 0 else ""
+            query = f"SELECT {select_expr} FROM read_parquet(?){where_clause}{limit_clause}"
+            cursor = con.execute(query, [url])
+            while True:
+                batch = cursor.fetchmany(200)
+                if not batch:
+                    break
+                for row_tuple in batch:
+                    yield dict(zip(col_list, row_tuple))
+                    yielded += 1
+                    if limit > 0 and yielded >= limit:
+                        return
+    finally:
+        con.close()
 
 
 def fetch_kenkoooo_metadata(

@@ -41,6 +41,11 @@ def _valid_puzzle_dict(**overrides):
     return data
 
 
+def test_coach_reply_schema_places_verification_trace_before_status():
+    props = list(CoachReplySchema.model_json_schema()["properties"].keys())
+    assert props.index("verification_trace") < props.index("status")
+
+
 def test_generated_puzzle_schema_enforces_todo_marker_two_hints_and_allowed_topics():
     parsed = GeneratedPuzzleSchema.model_validate(
         _valid_puzzle_dict(topics=["DP", "binary search", "not_a_real_tag"])
@@ -340,7 +345,9 @@ def test_prompts_require_grounded_brief_cpp_only_and_accept_valid_alternatives(
         attempt_number=2,
     )
     assert "alternative" in sys_coach.lower()
+    assert "counterexample" in sys_coach.lower()
     assert "do not reveal" in sys_coach.lower() or "never reveal" in sys_coach.lower()
+    assert "snippet is only one" in sys_coach.lower() or "complete alternative" in sys_coach.lower()
     assert "regret greedy" in user_coach
     assert "Attempt 2 of 3" in user_coach
 

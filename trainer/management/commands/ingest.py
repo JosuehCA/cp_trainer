@@ -5,8 +5,11 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from trainer.ingestion import (
+    ATCODER_PARQUET_COLUMNS,
+    CF_PARQUET_COLUMNS,
+    _build_kenkoooo_title_indexes,
     fetch_kenkoooo_metadata,
-    iter_hf_dataset_rows,
+    iter_hf_parquet_rows,
     iter_jsonl_file,
     parse_atcoder_code_contests_row,
     parse_open_r1_cf_row,
@@ -27,8 +30,8 @@ class Command(BaseCommand):
         parser.add_argument(
             "--limit",
             type=int,
-            default=300,
-            help="Max raw dataset rows to scan per platform.",
+            default=1000,
+            help="Max candidate dataset rows to scan per platform (0 = all shards).",
         )
         parser.add_argument(
             "--cf-file",
@@ -57,10 +60,16 @@ class Command(BaseCommand):
                     raise CommandError(f"CF file not found: {path}")
                 raw_rows = iter_jsonl_file(path)
             else:
-                raw_rows = iter_hf_dataset_rows("open-r1/codeforces", limit=limit)
+                self.stdout.write("Streaming Codeforces metadata/editorials from open-r1/codeforces Parquet...")
+                raw_rows = iter_hf_parquet_rows(
+                    "open-r1/codeforces",
+                    columns=CF_PARQUET_COLUMNS,
+                    where_sql="editorial IS NOT NULL AND length(trim(editorial)) > 0 AND rating IS NOT NULL",
+                    limit=limit,
+                )
             parsed_cf = []
             for idx, row in enumerate(raw_rows):
-                if idx >= limit:
+                if limit > 0 and idx >= limit:
                     break
                 parsed = parse_open_r1_cf_row(row)
                 if parsed is not None:
@@ -68,10 +77,12 @@ class Command(BaseCommand):
             c, u = upsert_source_problems(parsed_cf)
             total_created += c
             total_updated += u
-            self.stdout.write(f"Codeforces: +{c} created, {u} updated.")
+            self.stdout.write(f"Codeforces: +{c} created, {u} updated (from {len(parsed_cf)} eligible).")
 
         if source in ("atcoder", "all"):
+            self.stdout.write("Fetching Kenkoooo AtCoder problem metadata & difficulty ratings...")
             kenkoooo_models, kenkoooo_problems = fetch_kenkoooo_metadata()
+            title_indexes = _build_kenkoooo_title_indexes(kenkoooo_problems)
             ac_file = options["atcoder_file"]
             if ac_file:
                 path = Path(ac_file)
@@ -79,18 +90,36 @@ class Command(BaseCommand):
                     raise CommandError(f"AtCoder file not found: {path}")
                 raw_rows = iter_jsonl_file(path)
             else:
-                raw_rows = iter_hf_dataset_rows("deepmind/code_contests", limit=limit)
+                self.stdout.write("Streaming AtCoder problems from deepmind/code_contests Parquet...")
+                raw_rows = iter_hf_parquet_rows(
+                    "deepmind/code_contests",
+                    columns=ATCODER_PARQUET_COLUMNS,
+                    where_sql="source = 5",
+                    limit=limit,
+                )
             parsed_ac = []
             for idx, row in enumerate(raw_rows):
-                if idx >= limit:
+                if limit > 0 and idx >= limit:
                     break
-                parsed = parse_atcoder_code_contests_row(row, kenkoooo_models, kenkoooo_problems)
+                parsed = parse_atcoder_code_contests_row(
+                    row,
+                    kenkoooo_models,
+                    kenkoooo_problems,
+                    title_indexes=title_indexes,
+                )
                 if parsed is not None:
                     parsed_ac.append(parsed)
-            c, u = upsert_source_problems(parsed_ac)
-            total_created += c
-            total_updated += u
-            self.stdout.write(f"AtCoder: +{c} created, {u} updated.")
+                    if len(parsed_ac) >= 25:
+                        c, u = upsert_source_problems(parsed_ac)
+                        total_created += c
+                        total_updated += u
+                        self.stdout.write(f"  AtCoder batch saved: +{c} created, {u} updated...")
+                        parsed_ac.clear()
+            if parsed_ac:
+                c, u = upsert_source_problems(parsed_ac)
+                total_created += c
+                total_updated += u
+            self.stdout.write(f"AtCoder batch complete.")
 
         self.stdout.write(
             self.style.SUCCESS(
