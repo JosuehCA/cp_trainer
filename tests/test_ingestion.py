@@ -95,6 +95,83 @@ def test_parse_atcoder_code_contests_row_joins_kenkoooo_and_extracts_cpp_solutio
     assert parsed["topics"] == []
 
 
+def test_parse_atcoder_code_contests_row_matches_real_code_contests_name_format():
+    kenkoooo_problems = {
+        "abc173_b": {
+            "id": "abc173_b",
+            "contest_id": "abc173",
+            "name": "Judge Status Summary",
+            "title": "B. Judge Status Summary",
+        },
+        "panasonic2020_d": {
+            "id": "panasonic2020_d",
+            "contest_id": "panasonic2020",
+            "name": "String Equivalence",
+            "title": "D. String Equivalence",
+        },
+    }
+    kenkoooo_models = {
+        "abc173_b": {"difficulty": 30},
+        "panasonic2020_d": {"difficulty": 750},
+    }
+    row_abc = {
+        "source": 5,
+        "name": "p02613 AtCoder Beginner Contest 173 - Judge Status Summary",
+        "description": "Given N verdict strings AC, WA, TLE, RE, count occurrences of each.",
+        "solutions": {"language": [2], "solution": ["int main() { return 0; }"]},
+    }
+    parsed_abc = parse_atcoder_code_contests_row(row_abc, kenkoooo_models, kenkoooo_problems)
+    assert parsed_abc is not None
+    assert parsed_abc["external_id"] == "ac:abc173_b"
+    assert parsed_abc["url"] == "https://atcoder.jp/contests/abc173/tasks/abc173_b"
+
+    row_named = {
+        "source": 5,
+        "name": "p02744 Panasonic Programming Contest 2020 - String Equivalence",
+        "description": "Print all standard-form strings of length N in lexicographical order.",
+        "solutions": {"language": [2], "solution": ["int main() { return 0; }"]},
+    }
+    parsed_named = parse_atcoder_code_contests_row(row_named, kenkoooo_models, kenkoooo_problems)
+    assert parsed_named is not None
+    assert parsed_named["external_id"] == "ac:panasonic2020_d"
+
+
+def test_iter_hf_parquet_rows_reads_only_requested_columns_from_local_parquet(tmp_path: Path):
+    import duckdb
+    from trainer.ingestion import iter_hf_parquet_rows
+
+    parquet_path = tmp_path / "sample_cf.parquet"
+    con = duckdb.connect()
+    con.execute(
+        """
+        COPY (
+            SELECT
+                '1800' AS contest_id,
+                'A' AS "index",
+                'Test Problem' AS title,
+                'A sample description with concrete premise.' AS description,
+                'Editorial text.' AS editorial,
+                1000 AS rating,
+                ['greedy'] AS tags,
+                'HUGE_IGNORED_TEST_BLOB' AS official_tests
+        ) TO ? (FORMAT PARQUET)
+        """,
+        [str(parquet_path)],
+    )
+    rows = list(
+        iter_hf_parquet_rows(
+            "open-r1/codeforces",
+            columns=["contest_id", "index", "title", "description", "editorial", "rating", "tags"],
+            parquet_urls=[str(parquet_path)],
+            limit=10,
+        )
+    )
+    assert len(rows) == 1
+    assert rows[0]["contest_id"] == "1800"
+    assert rows[0]["rating"] == 1000
+    assert "official_tests" not in rows[0]
+
+
 def test_parse_atcoder_row_rejects_japanese_only_or_missing_cpp_or_missing_difficulty():
     kenkoooo_problems = {
         "abc250_d": {"id": "abc250_d", "contest_id": "abc250", "title": "D. 250-like Number"}

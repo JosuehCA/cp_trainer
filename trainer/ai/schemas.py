@@ -102,9 +102,21 @@ class GeneratedPuzzleSchema(BaseModel):
 
 
 class CoachReplySchema(BaseModel):
-    status: Literal["solved", "partial", "incorrect"]
-    feedback: str = Field(description="1-3 concise Socratic sentences targeting the exact gap.")
+    verification_trace: str = Field(
+        default="",
+        description=(
+            "Internal judge scratchpad generated BEFORE deciding status: trace the player's exact algorithm "
+            "on a small tricky input (or check complexity against constraints). If no concrete failing input "
+            "or constraint violation exists, conclude 'VALID'."
+        ),
+    )
+    status: Literal["solved", "partial", "incorrect"] = Field(
+        description="MUST be 'solved' whenever verification_trace finds no concrete failing test case or TLE/MLE."
+    )
     missed_aspect: Literal["none", "complexity", "edge_case", "logic", "incomplete"]
+    feedback: str = Field(
+        description="1-2 concise peer-level sentences shown to the player (never expose scratchpad fluff)."
+    )
 
     @field_validator("feedback")
     @classmethod
