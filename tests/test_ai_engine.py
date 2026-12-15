@@ -46,6 +46,19 @@ def test_coach_reply_schema_places_verification_trace_before_status():
     assert props.index("verification_trace") < props.index("status")
 
 
+def test_generated_puzzle_schema_allows_empty_or_omitted_focus_prompt():
+    from trainer.config import CURRENT_PROMPT_VERSION
+
+    assert CURRENT_PROMPT_VERSION == "v2"
+    parsed_empty = GeneratedPuzzleSchema.model_validate(_valid_puzzle_dict(focus_prompt=""))
+    assert parsed_empty.focus_prompt == ""
+
+    no_focus = _valid_puzzle_dict()
+    no_focus.pop("focus_prompt")
+    parsed_omitted = GeneratedPuzzleSchema.model_validate(no_focus)
+    assert parsed_omitted.focus_prompt == ""
+
+
 def test_generated_puzzle_schema_enforces_todo_marker_two_hints_and_allowed_topics():
     parsed = GeneratedPuzzleSchema.model_validate(
         _valid_puzzle_dict(topics=["DP", "binary search", "not_a_real_tag"])
@@ -154,6 +167,7 @@ def test_gemini_provider_fails_over_from_38_flash_to_35_flash_lite_on_429():
     ]
     for call in client.calls:
         assert call["store"] is False
+        assert call["generation_config"] == {"thinking_level": "medium"}
         assert "temperature" not in call
         assert "top_p" not in call
         assert "top_k" not in call
@@ -331,11 +345,14 @@ def test_prompts_require_grounded_brief_cpp_only_and_accept_valid_alternatives(
     assert "// TODO - CODE HERE" in sys_gen
     assert "C++" in sys_gen
     assert "concrete" in sys_gen.lower() or "premise" in sys_gen.lower()
+    assert "multiple test cases" in sys_gen.lower()
+    assert "single test case" in sys_gen.lower()
+    assert "never prescribe a required big-o" in sys_gen.lower()
     assert "regret greedy" in user_gen
 
     puzzle = Puzzle.objects.create(
         source_problem=src,
-        prompt_version="v1",
+        prompt_version="v2",
         **_valid_puzzle_dict(),
     )
     sys_coach, user_coach = build_coach_prompts(
@@ -348,6 +365,8 @@ def test_prompts_require_grounded_brief_cpp_only_and_accept_valid_alternatives(
     assert "counterexample" in sys_coach.lower()
     assert "do not reveal" in sys_coach.lower() or "never reveal" in sys_coach.lower()
     assert "snippet is only one" in sys_coach.lower() or "complete alternative" in sys_coach.lower()
+    assert "10^8" in sys_coach
+    assert "not optimal" in sys_coach.lower() or "sub-optimal" in sys_coach.lower()
     assert "regret greedy" in user_coach
     assert "Attempt 2 of 3" in user_coach
 

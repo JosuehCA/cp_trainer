@@ -32,10 +32,11 @@ class PuzzleRubricSchema(BaseModel):
 
 class GeneratedPuzzleSchema(BaseModel):
     brief: str = Field(
-        description="2-4 concise sentences keeping concrete problem premise plus key constraints."
+        description="2-4 concise sentences keeping concrete problem premise, constraints, and multi-test-case bounds ONLY if present."
     )
     focus_prompt: str = Field(
-        description="One crisp question asking what needs to happen at the missing step."
+        default="",
+        description="Leave empty string ''; do not include an upfront guiding question.",
     )
     topics: list[str] = Field(
         description="1 to 3 official Codeforces topic tags from the allowed list."
@@ -54,7 +55,7 @@ class GeneratedPuzzleSchema(BaseModel):
     )
     rubric: PuzzleRubricSchema
 
-    @field_validator("brief", "focus_prompt", "takeaway")
+    @field_validator("brief", "takeaway")
     @classmethod
     def _non_empty_text(cls, value: str) -> str:
         cleaned = value.strip()
@@ -105,9 +106,10 @@ class CoachReplySchema(BaseModel):
     verification_trace: str = Field(
         default="",
         description=(
-            "Internal judge scratchpad generated BEFORE deciding status: trace the player's exact algorithm "
-            "on a small tricky input (or check complexity against constraints). If no concrete failing input "
-            "or constraint violation exists, conclude 'VALID'."
+            "Internal judge scratchpad generated BEFORE deciding status: "
+            "(1) Trace the player's exact algorithm on a tricky input to check correctness; "
+            "(2) Compute explicit worst-case C++ operation count vs ~10^8 ops/sec (note whether multi-test-case). "
+            "If correct and worst-case ops <= 10^8 * time_limit_sec (even if sub-optimal), conclude 'VALID'."
         ),
     )
     status: Literal["solved", "partial", "incorrect"] = Field(

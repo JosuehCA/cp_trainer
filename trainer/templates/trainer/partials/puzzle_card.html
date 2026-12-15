@@ -5,7 +5,6 @@
   data-source-id="{{ puzzle.source_problem_id }}"
   data-is-rated="{% if puzzle.is_rated %}1{% else %}0{% endif %}"
   data-blind-mode="{% if puzzle.blind_mode %}1{% else %}0{% endif %}"
-  data-focus-prompt="{{ puzzle.focus_prompt }}"
 >
   <header class="puzzle-meta">
     <div class="badge-group">
@@ -36,7 +35,6 @@
   <section class="snippet-block">
     <div class="snippet-header">
       <span class="snippet-lang">C++</span>
-      <span class="snippet-focus">{{ puzzle.focus_prompt }}</span>
     </div>
     <pre class="code-box"><code class="language-cpp">{{ puzzle.cpp_snippet }}</code></pre>
   </section>
@@ -59,7 +57,7 @@
       <input type="hidden" name="is_rated" value="{% if puzzle.is_rated %}1{% else %}0{% endif %}">
 
       <label class="field" for="answer-textarea">
-        <span class="field-label">What needs to happen at <code>// TODO - CODE HERE</code>?</span>
+        <span class="field-label">Your solution (or what goes at <code>// TODO - CODE HERE</code>)</span>
         <textarea
           id="answer-textarea"
           name="answer"
