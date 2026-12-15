@@ -249,27 +249,13 @@ class FakeLLMProvider:
                 return self._puzzle_factory(prompt)  # type: ignore[return-value]
             return GeneratedPuzzleSchema(
                 brief="There are N items in a row with values a_i. Choose a subset maximizing total score without picking adjacent items. Constraints: N <= 2e5, 2s.",
-                focus_prompt="What DP transition updates dp[i] from previous states in O(1)?",
+                io_format="Input: N, then N integers a_1..a_N.\nOutput: maximum total score.",
                 topics=["dp"],
-                cpp_snippet=(
-                    "vector<long long> dp(n + 1, 0);\n"
-                    "dp[1] = a[0];\n"
-                    "for (int i = 2; i <= n; i++) {\n"
-                    "  // TODO - CODE HERE\n"
-                    "}\n"
-                ),
-                completed_cpp=(
-                    "vector<long long> dp(n + 1, 0);\n"
-                    "dp[1] = a[0];\n"
-                    "for (int i = 2; i <= n; i++) {\n"
-                    "  dp[i] = max(dp[i - 1], dp[i - 2] + a[i - 1]);\n"
-                    "}\n"
-                ),
                 hints=[
                     "At each index i, you either skip item i or take it and skip i-1.",
-                    "Compare dp[i - 1] against dp[i - 2] + a[i - 1].",
+                    "Maintain the best total for prefixes using dp[i] = max(dp[i - 1], dp[i - 2] + a[i]).",
                 ],
-                takeaway="Taking max(dp[i-1], dp[i-2] + a[i-1]) captures the skip-or-take choice in O(N) time and space.",
+                takeaway="Define dp[i] as the best score using the first i items. At each item i, either skip it (dp[i-1]) or take it and add to dp[i-2], giving max(dp[i-1], dp[i-2] + a[i]) in O(N) time and O(1) space.",
                 rubric={
                     "core_insight": "dp[i] = max(dp[i-1], dp[i-2] + a[i-1])",
                     "required_complexity": "O(N)",

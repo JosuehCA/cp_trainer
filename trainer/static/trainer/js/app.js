@@ -121,23 +121,6 @@
     }
   }
 
-  function highlightCppBlocks(root = document) {
-    root.querySelectorAll("pre.code-box code.language-cpp").forEach((block) => {
-      if (block.dataset.highlighted === "yes") return;
-      if (window.hljs && typeof window.hljs.highlightElement === "function") {
-        window.hljs.highlightElement(block);
-      }
-      // Visually accent the exact `// TODO - CODE HERE` line safely
-      if (block.textContent && block.textContent.includes("// TODO - CODE HERE")) {
-        block.innerHTML = block.innerHTML.replace(
-          /([^\n]*\/\/\s*TODO\s*-\s*CODE\s*HERE[^\n]*)/,
-          '<span class="todo-highlight-line">$1</span>'
-        );
-      }
-      block.dataset.highlighted = "yes";
-    });
-  }
-
   function updateStreakOnSolve(state) {
     const today = todayIso();
     if (state.lastSolvedDate === today) return;
@@ -255,7 +238,6 @@
     const attemptNumber = parseInt(resEl.dataset.attemptNumber || "0", 10);
     const isRated = resEl.dataset.isRated === "1";
     const normDiff = parseInt(resEl.dataset.normDifficulty || "1200", 10);
-    const completedCpp = resEl.querySelector("[data-completed-cpp]")?.textContent || "";
     const takeaway = resEl.querySelector("[data-takeaway-text]")?.textContent || "";
     const topics = Array.from(resEl.querySelectorAll(".topic-chip")).map((el) => el.textContent);
 
@@ -266,7 +248,6 @@
     entry.isRated = isRated;
     entry.timestamp = Date.now();
     entry.resolution = {
-      completedCpp,
       takeaway,
       originalUrl: resEl.dataset.originalUrl || "",
       platformLabel: resEl.dataset.platformLabel || "",
@@ -504,28 +485,10 @@
         hdr.appendChild(plat);
         sec.appendChild(hdr);
 
-        const snipWrap = document.createElement("div");
-        snipWrap.className = "snippet-block";
-        const snipHdr = document.createElement("div");
-        snipHdr.className = "snippet-header";
-        const lang = document.createElement("span");
-        lang.className = "snippet-lang";
-        lang.textContent = "Completed C++";
-        snipHdr.appendChild(lang);
-        const pre = document.createElement("pre");
-        pre.className = "code-box";
-        const code = document.createElement("code");
-        code.className = "language-cpp";
-        code.textContent = entry.resolution.completedCpp || "";
-        pre.appendChild(code);
-        snipWrap.appendChild(snipHdr);
-        snipWrap.appendChild(pre);
-        sec.appendChild(snipWrap);
-
         const tk = document.createElement("div");
         tk.className = "takeaway-box";
         const h3 = document.createElement("h3");
-        h3.textContent = "Why This Works";
+        h3.textContent = "Solution Idea";
         const tp = document.createElement("p");
         tp.textContent = entry.resolution.takeaway || "";
         tk.appendChild(h3);
@@ -565,7 +528,6 @@
 
         slot.innerHTML = "";
         slot.appendChild(sec);
-        highlightCppBlocks(slot);
       }
     } else if (entry.turns && entry.turns.length > 0) {
       const nextTurn = Math.min(entry.turns.length + 1, 3);
@@ -809,7 +771,6 @@
 
     document.body.addEventListener("htmx:afterSwap", (evt) => {
       const target = evt.detail?.target || document;
-      highlightCppBlocks(target);
 
       const activeCard = target.querySelector
         ? target.querySelector("#active-puzzle-card") ||
@@ -901,7 +862,6 @@
   document.addEventListener("DOMContentLoaded", () => {
     resumeFirstUnsolvedPackSlotIfDefaultUrl();
     syncHeaderStats();
-    highlightCppBlocks(document);
     setupFilterControls();
     setupDialogAndGlobalClicks();
     setupHtmxLifecycle();

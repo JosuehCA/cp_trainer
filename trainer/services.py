@@ -48,8 +48,9 @@ class PublicPuzzleDTO:
     raw_difficulty: int | None
     normalized_difficulty: int
     brief: str
-    focus_prompt: str
-    cpp_snippet: str
+    io_format: str
+    sample_tests: list[dict[str, str]]
+    sample_note: str
     blind_mode: bool
     is_rated: bool
     hint_count: int = 2
@@ -58,7 +59,6 @@ class PublicPuzzleDTO:
 
 @dataclass(frozen=True)
 class ResolutionDTO:
-    completed_cpp: str
     takeaway: str
     original_url: str
     platform: str
@@ -82,6 +82,12 @@ def _to_public_dto(
     puzzle: Puzzle, *, blind_mode: bool = False, is_rated: bool = False
 ) -> PublicPuzzleDTO:
     src = puzzle.source_problem
+    raw_samples = src.sample_tests or []
+    samples = [
+        {"input": str(s.get("input", "")), "output": str(s.get("output", ""))}
+        for s in raw_samples[:3]
+        if isinstance(s, dict) and (s.get("input") or s.get("output"))
+    ]
     return PublicPuzzleDTO(
         id=puzzle.id,
         source_problem_id=src.id,
@@ -90,8 +96,9 @@ def _to_public_dto(
         raw_difficulty=src.raw_difficulty,
         normalized_difficulty=src.normalized_difficulty,
         brief=puzzle.brief,
-        focus_prompt=puzzle.focus_prompt,
-        cpp_snippet=puzzle.cpp_snippet,
+        io_format=puzzle.io_format,
+        sample_tests=samples,
+        sample_note=src.sample_note or "",
         blind_mode=blind_mode,
         is_rated=is_rated,
         hint_count=len(puzzle.hints or []),
@@ -102,7 +109,6 @@ def _to_public_dto(
 def _to_resolution_dto(puzzle: Puzzle) -> ResolutionDTO:
     src = puzzle.source_problem
     return ResolutionDTO(
-        completed_cpp=puzzle.completed_cpp,
         takeaway=puzzle.takeaway,
         original_url=src.url,
         platform=src.platform,
@@ -164,9 +170,10 @@ def _get_or_generate_puzzle_for_source(
             source_problem=source,
             prompt_version=prompt_version,
             brief=generated.brief,
-            focus_prompt=generated.focus_prompt,
-            cpp_snippet=generated.cpp_snippet,
-            completed_cpp=generated.completed_cpp,
+            io_format=generated.io_format,
+            focus_prompt="",
+            cpp_snippet="",
+            completed_cpp="",
             hints=generated.hints,
             takeaway=generated.takeaway,
             rubric=generated.rubric.model_dump(),

@@ -26,13 +26,20 @@ CF_PARQUET_COLUMNS = (
     "title",
     "description",
     "input_format",
+    "output_format",
     "time_limit",
     "memory_limit",
+    "examples",
+    "note",
     "editorial",
     "rating",
     "tags",
 )
-ATCODER_PARQUET_COLUMNS = ("source", "name", "description", "solutions")
+ATCODER_PARQUET_COLUMNS = ("source", "name", "description", "public_tests", "solutions")
+
+MAX_STORED_SAMPLES = 4
+MAX_SAMPLE_CHARS = 2000
+MAX_SAMPLE_NOTE_CHARS = 1500
 
 _ATCODER_TASK_RE = re.compile(r"\b([a-z0-9]+_[a-z0-9_]+)\b", re.IGNORECASE)
 _CODE_CONTESTS_PREFIX_RE = re.compile(r"^p\d+\s+", re.IGNORECASE)
@@ -57,6 +64,110 @@ def _is_english_statement(text: str) -> bool:
     if ascii_count < 20:
         return False
     return jp_count <= ascii_count * 0.1
+
+
+def _normalize_sample_block(text: Any) -> str:
+    if text is None:
+        return ""
+    lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    cleaned = "\n".join(line.rstrip() for line in lines).strip("\n")
+    if len(cleaned) > MAX_SAMPLE_CHARS:
+        cleaned = cleaned[:MAX_SAMPLE_CHARS].rstrip() + "\n..."
+    return cleaned
+
+
+def clean_sample_note(raw_note: Any) -> str:
+    """Clean Codeforces $$$...$$$ LaTeX note prose into readable plain text."""
+    if not raw_note:
+        return ""
+    text = str(raw_note).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+    # Strip Codeforces $$$ delimiters
+    text = text.replace("$$$", "")
+    # Unwrap \text{...}, \mathrm{...}, \operatorname{...}, \mathbf{...}
+    text = re.sub(r"\\(?:text|mathrm|operatorname|mathbf|mathit|texttt)\{([^{}]*)\}", r"\1", text)
+    replacements = (
+        ("\\le ", "<= "),
+        ("\\leq", "<="),
+        ("\\le", "<="),
+        ("\\ge ", ">= "),
+        ("\\geq", ">="),
+        ("\\ge", ">="),
+        ("\\neq", "!="),
+        ("\\ne ", "!= "),
+        ("\\cdot", "*"),
+        ("\\times", "x"),
+        ("\\ldots", "..."),
+        ("\\dots", "..."),
+        ("\\rightarrow", "->"),
+        ("\\to ", "-> "),
+        ("\\bmod", "mod"),
+        ("\\,", " "),
+        ("\\;", " "),
+        ("\\!", ""),
+        ("\xa0", " "),
+    )
+    for src, dst in replacements:
+        text = text.replace(src, dst)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) > MAX_SAMPLE_NOTE_CHARS:
+        text = text[:MAX_SAMPLE_NOTE_CHARS].rstrip() + "..."
+    return text
+
+
+def _extract_cf_examples(raw_examples: Any) -> list[dict[str, str]]:
+    if not raw_examples:
+        return []
+    samples: list[dict[str, str]] = []
+    if isinstance(raw_examples, dict):
+        inputs = raw_examples.get("input") or []
+        outputs = raw_examples.get("output") or []
+        pairs = zip(inputs, outputs)
+        for inp, out in pairs:
+            c_in = _normalize_sample_block(inp)
+            c_out = _normalize_sample_block(out)
+            if c_in or c_out:
+                samples.append({"input": c_in, "output": c_out})
+                if len(samples) >= MAX_STORED_SAMPLES:
+                    break
+        return samples
+
+    if isinstance(raw_examples, (list, tuple)):
+        for item in raw_examples:
+            if not isinstance(item, dict):
+                continue
+            c_in = _normalize_sample_block(item.get("input"))
+            c_out = _normalize_sample_block(item.get("output"))
+            if c_in or c_out:
+                samples.append({"input": c_in, "output": c_out})
+                if len(samples) >= MAX_STORED_SAMPLES:
+                    break
+    return samples
+
+
+_ATCODER_EXAMPLES_PAIR_RE = re.compile(
+    r"(?:^|\n)(?:Sample[ \t]+)?Input(?:[ \t]*\d+)?[ \t]*\n+(.*?)\n+(?:Sample[ \t]+)?Output(?:[ \t]*\d+)?[ \t]*\n+(.*?)(?=\n+(?:Sample[ \t]+)?Input(?:[ \t]*\d+)?[ \t]*\n|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _extract_atcoder_samples(raw_public_tests: Any, description: str) -> list[dict[str, str]]:
+    samples = _extract_cf_examples(raw_public_tests)
+    if samples:
+        return samples
+    # Fallback: parse Examples section from AtCoder description text
+    marker_idx = description.lower().rfind("examples")
+    search_text = description[marker_idx:] if marker_idx != -1 else description
+    for match in _ATCODER_EXAMPLES_PAIR_RE.finditer(search_text):
+        c_in = _normalize_sample_block(match.group(1))
+        c_out = _normalize_sample_block(match.group(2))
+        if c_in and c_out:
+            samples.append({"input": c_in, "output": c_out})
+            if len(samples) >= MAX_STORED_SAMPLES:
+                break
+    return samples
 
 
 def parse_open_r1_cf_row(row: dict[str, Any]) -> dict[str, Any] | None:
@@ -84,6 +195,8 @@ def parse_open_r1_cf_row(row: dict[str, Any]) -> dict[str, Any] | None:
     constraint_parts: list[str] = []
     if row.get("input_format"):
         constraint_parts.append(str(row["input_format"]).strip())
+    if row.get("output_format"):
+        constraint_parts.append(f"Output format:\n{str(row['output_format']).strip()}")
     if row.get("time_limit") is not None:
         constraint_parts.append(f"Time limit: {row['time_limit']}s")
     if row.get("memory_limit") is not None:
@@ -96,6 +209,8 @@ def parse_open_r1_cf_row(row: dict[str, Any]) -> dict[str, Any] | None:
         "url": f"https://codeforces.com/problemset/problem/{contest_id}/{index}",
         "statement": description,
         "constraints_text": "\n".join(constraint_parts),
+        "sample_tests": _extract_cf_examples(row.get("examples")),
+        "sample_note": clean_sample_note(row.get("note")),
         "reference_solution": f"Editorial:\n{editorial}",
         "raw_difficulty": rating,
         "normalized_difficulty": rating,
@@ -244,6 +359,8 @@ def parse_atcoder_code_contests_row(
         "url": f"https://atcoder.jp/contests/{contest_id}/tasks/{task_id}",
         "statement": description,
         "constraints_text": "",
+        "sample_tests": _extract_atcoder_samples(row.get("public_tests"), description),
+        "sample_note": "",
         "reference_solution": f"C++ AC solution:\n{cpp_code}",
         "raw_difficulty": raw_difficulty,
         "normalized_difficulty": normalize_atcoder_difficulty(raw_difficulty),
@@ -266,6 +383,10 @@ def upsert_source_problems(records: Iterable[dict[str, Any]]) -> tuple[int, int]
         # Preserve lazily backfilled or offline-imported topics if incoming topics are empty
         incoming_topics = record.get("topics") or []
         preserved_topics = incoming_topics if incoming_topics else (existing.topics or [])
+        incoming_samples = record.get("sample_tests") or []
+        preserved_samples = incoming_samples if incoming_samples else (existing.sample_tests or [])
+        incoming_note = record.get("sample_note") or ""
+        preserved_note = incoming_note if incoming_note else (existing.sample_note or "")
         for field_name in (
             "platform",
             "title",
@@ -279,6 +400,8 @@ def upsert_source_problems(records: Iterable[dict[str, Any]]) -> tuple[int, int]
         ):
             setattr(existing, field_name, record[field_name])
         existing.topics = preserved_topics
+        existing.sample_tests = preserved_samples
+        existing.sample_note = preserved_note
         existing.save()
         updated_count += 1
     return created_count, updated_count

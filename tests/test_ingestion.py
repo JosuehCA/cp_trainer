@@ -27,8 +27,14 @@ def test_parse_open_r1_cf_row_accepts_editorial_problem_and_maps_tags():
         "title": "Unforgivable Curse",
         "description": "There are N letters on a board. You can swap positions at distance k or k+1.",
         "input_format": "1 <= n <= 2e5",
+        "output_format": "Print YES or NO.",
         "time_limit": 1.0,
         "memory_limit": 256.0,
+        "examples": [
+            {"input": "1\n6 3\ntalant\natltna\n", "output": "YES\n"},
+            {"input": "1\n3 3\nabc\ncba\n", "output": "NO\n"},
+        ],
+        "note": "In the first test case, $$$n \\le 6$$$ and swapping indices $$$1$$$ and $$$4$$$ works.",
         "editorial": "Connect indices differing by k or k+1; every connected component can be freely permuted.",
         "rating": "1500",
         "tags": ["dp", "binary search", "implementation", "two pointers", "dsu"],
@@ -42,6 +48,13 @@ def test_parse_open_r1_cf_row_accepts_editorial_problem_and_maps_tags():
     assert parsed["normalized_difficulty"] == 1500
     assert parsed["topics"] == ["binary search", "dp", "dsu", "implementation", "two pointers"]
     assert "Time limit: 1.0s" in parsed["constraints_text"]
+    assert "Output format:\nPrint YES or NO." in parsed["constraints_text"]
+    assert parsed["sample_tests"] == [
+        {"input": "1\n6 3\ntalant\natltna", "output": "YES"},
+        {"input": "1\n3 3\nabc\ncba", "output": "NO"},
+    ]
+    assert "$$$" not in parsed["sample_note"]
+    assert "n <= 6" in parsed["sample_note"]
 
 
 def test_parse_open_r1_cf_row_rejects_missing_editorial_rating_or_image_statement():
@@ -76,6 +89,10 @@ def test_parse_atcoder_code_contests_row_joins_kenkoooo_and_extracts_cpp_solutio
         "source": 5,  # AtCoder in deepmind/code_contests (1=CodeChef, 5=AtCoder)
         "name": "abc250_d. 250-like Number",
         "description": "Problem Statement\nCount positive integers k <= N of the form p * q^3 where p < q are primes.\nConstraints\n1 <= N <= 10^18",
+        "public_tests": {
+            "input": ["250\n", "1\n"],
+            "output": ["2\n", "0\n"],
+        },
         "solutions": {
             "language": [1, 2],  # 1=Python, 2=C++
             "solution": [
@@ -92,6 +109,10 @@ def test_parse_atcoder_code_contests_row_joins_kenkoooo_and_extracts_cpp_solutio
     assert parsed["raw_difficulty"] == 650
     assert parsed["normalized_difficulty"] == normalize_atcoder_difficulty(650)
     assert "#include <bits/stdc++.h>" in parsed["reference_solution"]
+    assert parsed["sample_tests"] == [
+        {"input": "250", "output": "2"},
+        {"input": "1", "output": "0"},
+    ]
     assert parsed["topics"] == []
 
 
@@ -128,12 +149,19 @@ def test_parse_atcoder_code_contests_row_matches_real_code_contests_name_format(
     row_named = {
         "source": 5,
         "name": "p02744 Panasonic Programming Contest 2020 - String Equivalence",
-        "description": "Print all standard-form strings of length N in lexicographical order.",
+        "description": (
+            "Print all standard-form strings of length N in lexicographical order.\n\n"
+            "Examples\n\nInput\n1\n\nOutput\na\n\nInput\n2\n\nOutput\naa\nab\n"
+        ),
         "solutions": {"language": [2], "solution": ["int main() { return 0; }"]},
     }
     parsed_named = parse_atcoder_code_contests_row(row_named, kenkoooo_models, kenkoooo_problems)
     assert parsed_named is not None
     assert parsed_named["external_id"] == "ac:panasonic2020_d"
+    assert parsed_named["sample_tests"] == [
+        {"input": "1", "output": "a"},
+        {"input": "2", "output": "aa\nab"},
+    ]
 
 
 def test_iter_hf_parquet_rows_reads_only_requested_columns_from_local_parquet(tmp_path: Path):
