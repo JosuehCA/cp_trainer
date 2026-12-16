@@ -68,6 +68,19 @@ def normalize_atcoder_difficulty(raw_difficulty: int) -> int:
     return max(800, round(raw_difficulty + 300))
 
 
+def cf_to_atcoder_difficulty(cf_rating: int) -> int:
+    """Convert a CF-scale rating into its equivalent Kenkoooo AtCoder raw difficulty."""
+    if cf_rating <= 800:
+        return 0
+    if cf_rating <= 1050:
+        # Inverse of 800 + (raw / 400) * 250 (CF 800..1050 -> AtCoder 0..400)
+        return round(((cf_rating - 800) / 250) * 400)
+    if cf_rating <= 1900:
+        # Inverse of 1050 + ((raw - 400) / 1200) * 850 (CF 1050..1900 -> AtCoder 400..1600)
+        return round(400 + ((cf_rating - 1050) / 850) * 1200)
+    return cf_rating - 300
+
+
 def normalize_topics(raw_topics: list[str] | None) -> list[str]:
     if not raw_topics:
         return []
@@ -199,15 +212,24 @@ def draw_random_source_problem(
             normalized_difficulty__lte=high,
         )
     elif filters.band == "custom":
-        field_name = (
-            "raw_difficulty"
-            if filters.platform == "atcoder"
-            else "normalized_difficulty"
-        )
-        if filters.min_rating is not None:
-            filtered_qs = filtered_qs.filter(**{f"{field_name}__gte": filters.min_rating})
-        if filters.max_rating is not None:
-            filtered_qs = filtered_qs.filter(**{f"{field_name}__lte": filters.max_rating})
+        if filters.platform == "atcoder":
+            if filters.min_rating is not None:
+                if filters.min_rating > 800:
+                    filtered_qs = filtered_qs.filter(
+                        raw_difficulty__gte=cf_to_atcoder_difficulty(filters.min_rating)
+                    )
+                else:
+                    # CF <= 800 includes beginner AtCoder problems with raw_difficulty <= 0
+                    filtered_qs = filtered_qs.filter(raw_difficulty__isnull=False)
+            if filters.max_rating is not None:
+                filtered_qs = filtered_qs.filter(
+                    raw_difficulty__lte=cf_to_atcoder_difficulty(filters.max_rating)
+                )
+        else:
+            if filters.min_rating is not None:
+                filtered_qs = filtered_qs.filter(normalized_difficulty__gte=filters.min_rating)
+            if filters.max_rating is not None:
+                filtered_qs = filtered_qs.filter(normalized_difficulty__lte=filters.max_rating)
 
     topic = filters.topic.strip().lower() if filters.topic else None
     if topic == "random":

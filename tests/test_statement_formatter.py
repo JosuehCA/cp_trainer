@@ -95,3 +95,52 @@ def test_is_picture_only_note_filters_broken_cf_image_captions():
         "And here is the picture for the third example:"
     ) is True
     assert is_picture_only_note("Picture from examples\n\nIn the first case, answer is 3.") is False
+
+
+def test_format_codeforces_sample_note_cleans_bare_latex_braces_and_macros():
+    sp = SourceProblem(
+        external_id="cf:1221A",
+        platform=SourceProblem.Platform.CODEFORCES,
+        title="2048 Game",
+        url="https://codeforces.com/problemset/problem/1221/A",
+        statement="You are playing a variation of game 2048.",
+        constraints_text="",
+        sample_note=(
+            "In the first query you can win as follows: choose 512 and 512, "
+            "and s turns into \\{1024, 64, 1024\\}. Then choose 1024 and 1024, "
+            "and s turns into \\{2048, 64\\} and you win.\n\n"
+            "Extras: [\\underline{3}, \\mathbf{\\color{blue}{2}}], prob \\frac 1 4 or \\frac{2}{3}, "
+            "\\{{2, 3}\\}, \\left⌈ x \\right⌉, \"abba\" \\xrightarrow{inc} \"acca\", "
+            "4\\pmod{998244353}, \\gcd(6,10)=2, 90^{\\circ}."
+        ),
+        reference_solution="Editorial",
+        normalized_difficulty=1000,
+    )
+    html = str(format_source_problem(sp).sample_note_html)
+    assert "s turns into {1024, 64, 1024}." in html
+    assert "s turns into {2048, 64}" in html
+    assert "\\{" not in html
+    assert "\\}" not in html
+    assert "[3, 2]" in html
+    assert "prob 1/4 or 2/3" in html
+    assert "{2, 3}" in html
+    assert "⌈ x ⌉" in html
+    assert "→(inc)→" in html
+    assert "4 (mod 998244353)" in html
+    assert "gcd(6,10)=2" in html
+    assert "90°" in html
+
+    # Delimited KaTeX sample_note must stay untouched for KaTeX auto-render
+    sp_katex = SourceProblem(
+        external_id="cf:1734C",
+        platform=SourceProblem.Platform.CODEFORCES,
+        title="Removing Smallest Multiples",
+        url="https://codeforces.com/problemset/problem/1734/C",
+        statement="Statement",
+        constraints_text="",
+        sample_note="Initially $$$S = \\{1, 2, 3\\}$$$.",
+        reference_solution="Editorial",
+        normalized_difficulty=1200,
+    )
+    katex_html = str(format_source_problem(sp_katex).sample_note_html)
+    assert "$$$S = \\{1, 2, 3\\}$$$" in katex_html

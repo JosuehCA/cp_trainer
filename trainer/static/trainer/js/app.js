@@ -9,6 +9,54 @@
   const ELO_K = parseInt(bodyDataset.eloK || "32", 10);
 
   let hintsUsedOnActive = 0;
+  const feedbackTimers = new WeakMap();
+
+  function flashButtonFeedback(button, message) {
+    if (!button.dataset.origLabel) {
+      button.dataset.origLabel = button.textContent || "";
+    }
+    clearTimeout(feedbackTimers.get(button));
+    button.textContent = message;
+    feedbackTimers.set(
+      button,
+      setTimeout(() => {
+        button.textContent = button.dataset.origLabel || "";
+      }, 1800)
+    );
+  }
+
+  function legacyCopy(text) {
+    const previousFocus = document.activeElement;
+    const field = Object.assign(document.createElement("textarea"), { value: text });
+    field.setAttribute("readonly", "");
+    field.style.cssText = "position:fixed;inset-block-start:0;opacity:0;pointer-events:none";
+    document.body.append(field);
+    field.focus({ preventScroll: true });
+    field.select();
+    field.setSelectionRange(0, text.length);
+    try {
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      field.remove();
+      if (previousFocus && typeof previousFocus.focus === "function") {
+        previousFocus.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        return legacyCopy(text);
+      }
+    }
+    return legacyCopy(text);
+  }
 
   function loadState() {
     const empty = {
@@ -484,6 +532,12 @@
           }
           row.appendChild(nextBtn);
         }
+        const shareBtn = document.createElement("button");
+        shareBtn.type = "button";
+        shareBtn.className = "btn-secondary";
+        shareBtn.setAttribute("data-share-path", `/p/${puzzleId}`);
+        shareBtn.textContent = "Share Puzzle";
+        row.appendChild(shareBtn);
         if (entry.resolution.originalUrl) {
           const a = document.createElement("a");
           a.className = "btn-ghost";
@@ -514,17 +568,7 @@
     const modeInput = document.getElementById("filter-mode-input");
     const practiceBox = document.getElementById("practice-only-filters");
     const bandSelect = document.getElementById("filter-band");
-    const platformSelect = document.getElementById("filter-platform");
     const customRow = document.getElementById("custom-range-row");
-    const minLabel = document.getElementById("custom-range-min-label");
-    const maxLabel = document.getElementById("custom-range-max-label");
-
-    function updateCustomLabels() {
-      if (!platformSelect || !minLabel || !maxLabel) return;
-      const isAtCoder = platformSelect.value === "atcoder";
-      minLabel.textContent = isAtCoder ? "Min difficulty (AtCoder scale)" : "Min rating (CF scale)";
-      maxLabel.textContent = isAtCoder ? "Max difficulty (AtCoder scale)" : "Max rating (CF scale)";
-    }
 
     function updateBandVisibility() {
       if (!bandSelect || !customRow) return;
@@ -545,7 +589,6 @@
     });
 
     if (bandSelect) bandSelect.addEventListener("change", updateBandVisibility);
-    if (platformSelect) platformSelect.addEventListener("change", updateCustomLabels);
 
     const playForm = document.getElementById("play-filter-form");
     if (playForm) {
@@ -557,7 +600,6 @@
       });
     }
 
-    updateCustomLabels();
     updateBandVisibility();
   }
 
@@ -637,20 +679,27 @@
       const shareBtn = target.closest("[data-share-path]");
       if (shareBtn) {
         const sharePath = shareBtn.getAttribute("data-share-path") || "";
+        if (!sharePath) return;
         const fullUrl = new URL(sharePath, window.location.origin).toString();
-        try {
-          if (navigator.share) {
+        if (typeof navigator.share === "function") {
+          try {
             await navigator.share({ title: "CP Trainer", url: fullUrl });
-          } else {
-            await navigator.clipboard.writeText(fullUrl);
-            const orig = shareBtn.textContent;
-            shareBtn.textContent = "Copied!";
-            setTimeout(() => {
-              shareBtn.textContent = orig;
-            }, 1600);
+            return;
+          } catch (err) {
+            if (err && err.name === "AbortError") {
+              return;
+            }
+            // Fall through to clipboard copy if Web Share is unavailable or rejected
           }
-        } catch {
-          // User canceled share
+        }
+        const copied = await copyText(fullUrl);
+        if (copied) {
+          flashButtonFeedback(shareBtn, "Copied link!");
+        } else {
+          flashButtonFeedback(shareBtn, "Copy failed");
+          if (typeof window.prompt === "function") {
+            window.prompt("Copy puzzle link:", fullUrl);
+          }
         }
         return;
       }
@@ -694,13 +743,8 @@
       if (copySummaryBtn) {
         const text = document.getElementById("pack-summary-emoji")?.textContent || "";
         if (text) {
-          try {
-            await navigator.clipboard.writeText(text);
-            copySummaryBtn.textContent = "Copied!";
-            setTimeout(() => {
-              copySummaryBtn.textContent = "Copy Result for Chat";
-            }, 1600);
-          } catch {}
+          const copied = await copyText(text);
+          flashButtonFeedback(copySummaryBtn, copied ? "Copied!" : "Copy failed");
         }
       }
     });

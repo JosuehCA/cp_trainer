@@ -156,7 +156,6 @@ class OpenAIProvider:
                     "model": self.model,
                     "instructions": system_instruction,
                     "input": attempt_prompt,
-                    "store": False,
                     "text_format": response_model,
                     "timeout": self._timeout,
                 }
@@ -165,6 +164,8 @@ class OpenAIProvider:
 
                 try:
                     response = client.responses.parse(**kwargs)
+                    billing = response.model_dump().get("billing")
+                    print(billing)
                 except (ValidationError, json.JSONDecodeError, ValueError) as exc:
                     last_error = exc
                     if schema_attempt == 0:
