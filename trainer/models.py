@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import secrets
 import string
 
@@ -47,7 +48,12 @@ class SourceProblem(models.Model):
             rating = self.raw_difficulty if self.raw_difficulty is not None else self.normalized_difficulty
             return f"CF {rating}"
         if self.raw_difficulty is not None:
-            return f"AtCoder {self.raw_difficulty} ({atcoder_color_label(self.raw_difficulty)})"
+            display = (
+                round(400 * math.exp((self.raw_difficulty - 400) / 400))
+                if self.raw_difficulty < 400
+                else self.raw_difficulty
+            )
+            return f"AtCoder {display} ({atcoder_color_label(display)})"
         return f"AtCoder ~{self.normalized_difficulty}"
 
     def __str__(self) -> str:
