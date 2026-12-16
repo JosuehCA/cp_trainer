@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 import json
-import random
+import logging
 import threading
-import time
 from collections.abc import Callable
 from typing import Any, Protocol, TypeVar
 
 from django.conf import settings
 from pydantic import BaseModel, ValidationError
 
-from trainer.ai.schemas import CoachReplySchema, GeneratedPuzzleSchema
+from trainer.ai.schemas import (
+    CoachReplySchema,
+    CoachReplyWithTakeawaySchema,
+    HintsSchema,
+    TakeawaySchema,
+)
+from trainer.config import DEFAULT_OPENAI_MODEL, DEFAULT_REASONING_EFFORT_COACH
 
 T = TypeVar("T", bound=BaseModel)
+
+logger = logging.getLogger(__name__)
 
 
 class AIGenerationError(Exception):
@@ -20,7 +27,7 @@ class AIGenerationError(Exception):
 
 
 class AIRateLimitError(AIGenerationError):
-    """Raised when both primary and fallback models are rate-limited (HTTP 429)."""
+    """Raised when the upstream LLM API rate-limits requests (HTTP 429)."""
 
 
 class LLMProvider(Protocol):
@@ -29,6 +36,8 @@ class LLMProvider(Protocol):
         prompt: str,
         system_instruction: str,
         response_model: type[T],
+        *,
+        reasoning_effort: str | None = None,
     ) -> T: ...
 
 
@@ -36,180 +45,154 @@ def _is_rate_limit_error(exc: Exception) -> bool:
     status_code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
     if status_code == 429:
         return True
-    msg = str(exc).lower()
-    return "429" in msg or "resource_exhausted" in msg or "rate limit" in msg or "quota" in msg
-
-
-def _is_transient_failover_error(exc: Exception) -> bool:
-    if _is_rate_limit_error(exc):
-        return True
-    if isinstance(exc, TimeoutError):
-        return True
-    cls_name = type(exc).__name__.lower()
-    if "timeout" in cls_name or "connection" in cls_name:
-        return True
-    status_code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-    if status_code in (408, 500, 502, 503, 504, 529):
+    if type(exc).__name__ == "RateLimitError":
         return True
     msg = str(exc).lower()
-    return any(
-        needle in msg
-        for needle in (
-            "timed out",
-            "timeout",
-            "503",
-            "502",
-            "504",
-            "529",
-            "high demand",
-            "unavailable",
-            "overloaded",
-        )
-    )
+    return "429" in msg or "rate limit" in msg or "too many requests" in msg or "quota" in msg
 
 
-class GeminiProvider:
-    """Google Gemini Interactions API provider with concurrency queue, failover + cooldown, and 1 schema retry."""
+def _extract_refusal(response: Any) -> str | None:
+    output_items = getattr(response, "output", None) or []
+    for item in output_items:
+        for content in getattr(item, "content", None) or []:
+            refusal = getattr(content, "refusal", None)
+            if refusal:
+                return str(refusal)
+            if getattr(content, "type", None) == "refusal":
+                return str(getattr(content, "text", None) or "refusal")
+    return None
+
+
+class OpenAIProvider:
+    """OpenAI Responses API provider with Pydantic structured outputs, concurrency semaphore,
+    1 schema retry, and INFO-level token usage logging."""
 
     def __init__(
         self,
         *,
         api_key: str,
-        primary_model: str = "gemini-3.8-flash",
-        fallback_model: str = "gemini-3.5-flash-lite,gemini-3.1-flash-lite",
+        model: str = DEFAULT_OPENAI_MODEL,
+        base_url: str | None = None,
+        default_reasoning_effort: str = DEFAULT_REASONING_EFFORT_COACH,
         max_concurrency: int = 4,
         timeout: float = 20.0,
-        thinking_level: str = "medium",
-        primary_cooldown_seconds: float = 60.0,
         client: Any | None = None,
-        sleep_fn: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._api_key = api_key
-        self.primary_model = primary_model.strip()
-        self.fallback_models = [
-            m.strip()
-            for m in (fallback_model or "").split(",")
-            if m.strip() and m.strip() != self.primary_model
-        ]
-        self.fallback_model = self.fallback_models[0] if self.fallback_models else ""
+        self._api_key = (api_key or "").strip()
+        self.model = (model or DEFAULT_OPENAI_MODEL).strip() or DEFAULT_OPENAI_MODEL
+        self.base_url = (base_url or "").strip() or None
+        self._default_reasoning_effort = (default_reasoning_effort or "").strip()
         self._semaphore = threading.Semaphore(max(1, max_concurrency))
         self._timeout = timeout
-        self._thinking_level = (thinking_level or "").strip()
-        self._primary_cooldown_seconds = primary_cooldown_seconds
-        self._primary_cooldown_until = 0.0
         self._client = client
-        self._sleep = sleep_fn
-        self._clock = clock
 
     def _get_client(self) -> Any:
         if self._client is not None:
             return self._client
         if not self._api_key:
             raise AIGenerationError(
-                "GEMINI_API_KEY is not configured. Add it to your .env file to enable AI puzzles."
+                "OPENAI_API_KEY is not configured. Add it to your .env file to enable AI coaching."
             )
-        from google import genai
+        from openai import OpenAI
 
-        # Disable SDK's built-in 5x retry loop so timeout/503/429 fails over cleanly to fallback_model
-        self._client = genai.Client(
-            api_key=self._api_key,
-            http_options={"retry_options": {"attempts": 1}},
-        )
+        client_kwargs: dict[str, Any] = {
+            "api_key": self._api_key,
+            "timeout": self._timeout,
+            "max_retries": 1,
+        }
+        if self.base_url:
+            client_kwargs["base_url"] = self.base_url
+        self._client = OpenAI(**client_kwargs)
         return self._client
 
-    def _invoke_model(
-        self,
-        *,
-        model: str,
-        prompt: str,
-        system_instruction: str,
-        schema: dict[str, Any],
-    ) -> str:
-        client = self._get_client()
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "system_instruction": system_instruction,
-            "input": prompt,
-            "store": False,
-            "timeout": self._timeout,
-            "response_format": {
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": schema,
-            },
-        }
-        if self._thinking_level:
-            kwargs["generation_config"] = {"thinking_level": self._thinking_level}
-        interaction = client.interactions.create(**kwargs)
-        output_text = getattr(interaction, "output_text", None)
-        return str(output_text or "")
+    def _log_usage(self, response: Any, *, schema_name: str, reasoning_effort: str) -> None:
+        usage = getattr(response, "usage", None)
+        input_tokens = getattr(usage, "input_tokens", None) if usage is not None else None
+        input_details = getattr(usage, "input_tokens_details", None) if usage is not None else None
+        cached_tokens = getattr(input_details, "cached_tokens", None) if input_details is not None else None
+        output_tokens = getattr(usage, "output_tokens", None) if usage is not None else None
+        output_details = getattr(usage, "output_tokens_details", None) if usage is not None else None
+        reasoning_tokens = (
+            getattr(output_details, "reasoning_tokens", None) if output_details is not None else None
+        )
+        logger.info(
+            "OpenAI usage model=%s schema=%s reasoning_effort=%s "
+            "input_tokens=%d cached_tokens=%d output_tokens=%d reasoning_tokens=%d",
+            self.model,
+            schema_name,
+            reasoning_effort or "default",
+            int(input_tokens or 0),
+            int(cached_tokens or 0),
+            int(output_tokens or 0),
+            int(reasoning_tokens or 0),
+        )
 
     def generate_structured(
         self,
         prompt: str,
         system_instruction: str,
         response_model: type[T],
+        *,
+        reasoning_effort: str | None = None,
     ) -> T:
-        schema = response_model.model_json_schema()
-        has_distinct_fallback = bool(self.fallback_models)
+        effort = (
+            reasoning_effort if reasoning_effort is not None else self._default_reasoning_effort
+        ).strip()
 
         with self._semaphore:
-            now = self._clock()
-            if has_distinct_fallback and now < self._primary_cooldown_until:
-                models_to_try = list(self.fallback_models)
-            else:
-                models_to_try = [self.primary_model, *self.fallback_models]
-
+            client = self._get_client()
             last_error: Exception | None = None
-            all_rate_limited = True
 
-            for model_idx, model in enumerate(models_to_try):
-                if model_idx > 0:
-                    # Brief jittered backoff before failover
-                    self._sleep(random.uniform(0.25, 0.75))
+            for schema_attempt in range(2):
+                attempt_prompt = prompt
+                if schema_attempt == 1:
+                    attempt_prompt = (
+                        f"{prompt}\n\n"
+                        "IMPORTANT: Your previous response failed strict JSON schema validation. "
+                        "Return ONLY valid JSON strictly satisfying every required field and constraint."
+                    )
 
-                for schema_attempt in range(2):
-                    attempt_prompt = prompt
-                    if schema_attempt == 1:
-                        attempt_prompt = (
-                            f"{prompt}\n\n"
-                            "IMPORTANT: Your previous response failed strict JSON schema validation. "
-                            "Return ONLY valid JSON strictly satisfying every required field and constraint."
-                        )
+                kwargs: dict[str, Any] = {
+                    "model": self.model,
+                    "instructions": system_instruction,
+                    "input": attempt_prompt,
+                    "store": False,
+                    "text_format": response_model,
+                    "timeout": self._timeout,
+                }
+                if effort:
+                    kwargs["reasoning"] = {"effort": effort}
+
+                try:
+                    response = client.responses.parse(**kwargs)
+                except (ValidationError, json.JSONDecodeError, ValueError) as exc:
+                    last_error = exc
+                    if schema_attempt == 0:
+                        continue
+                    raise AIGenerationError(
+                        f"Model output failed validation after retry: {exc}"
+                    ) from exc
+                except Exception as exc:
+                    if _is_rate_limit_error(exc):
+                        raise AIRateLimitError(
+                            "The AI coach is momentarily busy (rate limit). Please retry in a few seconds."
+                        ) from exc
+                    raise AIGenerationError(f"OpenAI request failed: {exc}") from exc
+
+                self._log_usage(
+                    response,
+                    schema_name=response_model.__name__,
+                    reasoning_effort=effort,
+                )
+
+                parsed = getattr(response, "output_parsed", None)
+                if isinstance(parsed, response_model):
+                    return parsed
+
+                if parsed is not None:
                     try:
-                        raw_text = self._invoke_model(
-                            model=model,
-                            prompt=attempt_prompt,
-                            system_instruction=system_instruction,
-                            schema=schema,
-                        )
-                    except Exception as exc:
-                        last_error = exc
-                        if _is_transient_failover_error(exc):
-                            if not _is_rate_limit_error(exc):
-                                all_rate_limited = False
-                            if (
-                                model == self.primary_model
-                                and has_distinct_fallback
-                                and self._primary_cooldown_seconds > 0
-                            ):
-                                self._primary_cooldown_until = (
-                                    self._clock() + self._primary_cooldown_seconds
-                                )
-                            break  # Fail over to fallback model immediately
-                        all_rate_limited = False
-                        raise AIGenerationError(f"Gemini request failed: {exc}") from exc
-
-                    all_rate_limited = False
-                    if not raw_text.strip():
-                        last_error = AIGenerationError(f"Model '{model}' returned an empty response.")
-                        if schema_attempt == 0:
-                            continue
-                        raise last_error
-                    try:
-                        return response_model.model_validate_json(raw_text)
-                    except (ValidationError, json.JSONDecodeError, ValueError) as exc:
+                        return response_model.model_validate(parsed)
+                    except (ValidationError, ValueError) as exc:
                         last_error = exc
                         if schema_attempt == 0:
                             continue
@@ -217,11 +200,39 @@ class GeminiProvider:
                             f"Model output failed validation after retry: {exc}"
                         ) from exc
 
-            if all_rate_limited and last_error is not None:
-                raise AIRateLimitError(
-                    "The AI coach is momentarily busy (free-tier rate limit). Please retry in a few seconds."
-                ) from last_error
+                refusal = _extract_refusal(response)
+                if refusal:
+                    last_error = AIGenerationError(f"Model refused structured request: {refusal}")
+                    if schema_attempt == 0:
+                        continue
+                    raise last_error
+
+                raw_text = str(getattr(response, "output_text", "") or "").strip()
+                if not raw_text:
+                    last_error = AIGenerationError(
+                        f"Model '{self.model}' returned an empty response."
+                    )
+                    if schema_attempt == 0:
+                        continue
+                    raise last_error
+
+                try:
+                    return response_model.model_validate_json(raw_text)
+                except (ValidationError, json.JSONDecodeError, ValueError) as exc:
+                    last_error = exc
+                    if schema_attempt == 0:
+                        continue
+                    raise AIGenerationError(
+                        f"Model output failed validation after retry: {exc}"
+                    ) from exc
+
             raise AIGenerationError(f"AI generation failed: {last_error}")
+
+
+_DEFAULT_FAKE_TAKEAWAY = (
+    "Define dp[i] as the best score using the first i items. At each item i, either skip it "
+    "(dp[i-1]) or take it and add to dp[i-2], giving max(dp[i-1], dp[i-2] + a[i]) in O(N) time and O(1) space."
+)
 
 
 class FakeLLMProvider:
@@ -230,37 +241,80 @@ class FakeLLMProvider:
     def __init__(
         self,
         *,
-        puzzle_factory: Callable[[str], GeneratedPuzzleSchema] | None = None,
+        hints_factory: Callable[[str], HintsSchema] | None = None,
+        takeaway_factory: Callable[[str], TakeawaySchema] | None = None,
         coach_factory: Callable[[str], CoachReplySchema] | None = None,
     ) -> None:
-        self._puzzle_factory = puzzle_factory
+        self._hints_factory = hints_factory
+        self._takeaway_factory = takeaway_factory
         self._coach_factory = coach_factory
-        self.calls: list[tuple[type[BaseModel], str]] = []
+        self.calls: list[tuple[type[BaseModel], str, str | None]] = []
 
     def generate_structured(
         self,
         prompt: str,
         system_instruction: str,
         response_model: type[T],
+        *,
+        reasoning_effort: str | None = None,
     ) -> T:
-        self.calls.append((response_model, prompt))
-        if response_model is GeneratedPuzzleSchema:
-            if self._puzzle_factory is not None:
-                return self._puzzle_factory(prompt)  # type: ignore[return-value]
-            return GeneratedPuzzleSchema(
-                topics=["dp"],
+        self.calls.append((response_model, prompt, reasoning_effort))
+
+        if response_model is HintsSchema:
+            if self._hints_factory is not None:
+                return self._hints_factory(prompt)  # type: ignore[return-value]
+            return HintsSchema(
                 hints=[
                     "At each index i, you either skip item i or take it and skip i-1.",
                     "Maintain the best total for prefixes using dp[i] = max(dp[i - 1], dp[i - 2] + a[i]).",
-                ],
-                takeaway="Define dp[i] as the best score using the first i items. At each item i, either skip it (dp[i-1]) or take it and add to dp[i-2], giving max(dp[i-1], dp[i-2] + a[i]) in O(N) time and O(1) space.",
-                rubric={
-                    "core_insight": "dp[i] = max(dp[i-1], dp[i-2] + a[i-1])",
-                    "required_complexity": "O(N)",
-                    "common_mistakes": ["Using O(N^2) inner scan"],
-                    "valid_alternatives": ["O(1) space rolling variables prev1, prev2"],
-                },
+                ]
             )  # type: ignore[return-value]
+
+        if response_model is TakeawaySchema:
+            if self._takeaway_factory is not None:
+                return self._takeaway_factory(prompt)  # type: ignore[return-value]
+            return TakeawaySchema(
+                topics=["dp"],
+                takeaway=_DEFAULT_FAKE_TAKEAWAY,
+            )  # type: ignore[return-value]
+
+        if response_model is CoachReplyWithTakeawaySchema:
+            if self._coach_factory is not None:
+                reply = self._coach_factory(prompt)
+                if isinstance(reply, CoachReplyWithTakeawaySchema):
+                    return reply  # type: ignore[return-value]
+                is_resolving = reply.status == "solved" or "Attempt 3 of 3" in prompt
+                if is_resolving:
+                    tk = (
+                        self._takeaway_factory(prompt)
+                        if self._takeaway_factory is not None
+                        else TakeawaySchema(topics=["dp"], takeaway=_DEFAULT_FAKE_TAKEAWAY)
+                    )
+                    return CoachReplyWithTakeawaySchema(
+                        verification_trace=reply.verification_trace,
+                        status=reply.status,
+                        missed_aspect=reply.missed_aspect,
+                        feedback=reply.feedback,
+                        takeaway=tk.takeaway,
+                        topics=tk.topics,
+                    )  # type: ignore[return-value]
+                return CoachReplyWithTakeawaySchema(
+                    verification_trace=reply.verification_trace,
+                    status=reply.status,
+                    missed_aspect=reply.missed_aspect,
+                    feedback=reply.feedback,
+                    takeaway="",
+                    topics=[],
+                )  # type: ignore[return-value]
+            is_final = "Attempt 3 of 3" in prompt
+            return CoachReplyWithTakeawaySchema(
+                status="partial",
+                feedback="Close—check how you combine the skip case and take case in O(1).",
+                missed_aspect="incomplete",
+                takeaway=_DEFAULT_FAKE_TAKEAWAY if is_final else "",
+                topics=["dp"] if is_final else [],
+            )  # type: ignore[return-value]
+
         if response_model is CoachReplySchema:
             if self._coach_factory is not None:
                 return self._coach_factory(prompt)  # type: ignore[return-value]
@@ -269,6 +323,7 @@ class FakeLLMProvider:
                 feedback="Close—check how you combine the skip case and take case in O(1).",
                 missed_aspect="incomplete",
             )  # type: ignore[return-value]
+
         raise AIGenerationError(f"Unsupported response_model in FakeLLMProvider: {response_model}")
 
 
@@ -280,12 +335,12 @@ def get_default_provider() -> LLMProvider:
     global _DEFAULT_PROVIDER
     with _DEFAULT_PROVIDER_LOCK:
         if _DEFAULT_PROVIDER is None:
-            _DEFAULT_PROVIDER = GeminiProvider(
-                api_key=settings.GEMINI_API_KEY,
-                primary_model=settings.GEMINI_MODEL,
-                fallback_model=settings.GEMINI_FALLBACK_MODEL,
+            _DEFAULT_PROVIDER = OpenAIProvider(
+                api_key=settings.OPENAI_API_KEY,
+                model=settings.OPENAI_MODEL,
+                base_url=settings.OPENAI_BASE_URL,
+                default_reasoning_effort=settings.OPENAI_REASONING_EFFORT_COACH,
                 max_concurrency=settings.AI_MAX_CONCURRENCY,
                 timeout=settings.AI_TIMEOUT_SECONDS,
-                thinking_level=settings.GEMINI_THINKING_LEVEL,
             )
         return _DEFAULT_PROVIDER

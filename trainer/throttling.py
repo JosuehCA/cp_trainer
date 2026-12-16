@@ -87,7 +87,8 @@ def get_default_limiter() -> SlidingWindowLimiter:
 def is_daily_budget_exceeded() -> bool:
     budget = getattr(settings, "DAILY_AI_BUDGET", 900)
     usage = DailyAIUsage.objects.filter(date=timezone.localdate()).first()
-    return usage is not None and usage.total_calls >= budget
+    total = usage.total_calls if usage is not None else 0
+    return total >= budget
 
 
 def check_ai_request_allowed(

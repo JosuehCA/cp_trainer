@@ -2,6 +2,11 @@ from __future__ import annotations
 
 CURRENT_PROMPT_VERSION = "v4"
 
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+DEFAULT_REASONING_EFFORT_LAZY = "low"
+DEFAULT_REASONING_EFFORT_COACH = "medium"
+DEFAULT_HINT_COUNT = 2
+
 ALLOWED_TOPICS: tuple[str, ...] = (
     "2-sat",
     "binary search",

@@ -7,7 +7,7 @@ import pytest
 from django.utils import timezone
 
 from trainer.ai.provider import FakeLLMProvider
-from trainer.ai.schemas import CoachReplySchema
+from trainer.ai.schemas import CoachReplySchema, CoachReplyWithTakeawaySchema, HintsSchema, TakeawaySchema
 from trainer.models import DailyAIUsage, Pack, Puzzle, PuzzleReport, SourceProblem
 from trainer.problem_bank import ProblemFilter
 from trainer.services import (
@@ -17,6 +17,8 @@ from trainer.services import (
     get_hint,
     get_pack_view,
     get_public_puzzle,
+    has_cached_hint,
+    has_cached_takeaway,
     preview_pack,
     publish_pack,
     report_puzzle,
@@ -26,51 +28,42 @@ from trainer.services import (
 )
 
 
-def test_draw_puzzle_memoizes_by_source_problem_and_backfills_atcoder_topics(
-    db, make_source_problem
+def test_draw_puzzle_makes_zero_ai_calls_and_memoizes_by_source_problem(
+    db, make_source_problem, settings
 ):
-    ac = make_source_problem(
+    settings.DAILY_AI_BUDGET = 0  # Drawing must work even with 0 AI budget!
+    make_source_problem(
         external_id="ac:abc250_d",
         platform=SourceProblem.Platform.ATCODER,
         raw_difficulty=650,
         normalized_difficulty=1227,
         topics=[],
     )
-    provider = FakeLLMProvider()
     filters = ProblemFilter(platform="atcoder", band="all")
 
-    dto1, cache_hit1 = draw_puzzle(filters, provider=provider, rng=random.Random(1))
+    dto1, cache_hit1 = draw_puzzle(filters, rng=random.Random(1))
     assert cache_hit1 is False
     assert dto1.is_rated is False
-    assert len(provider.calls) == 1
-    usage = DailyAIUsage.objects.get(date=timezone.localdate())
-    assert usage.generation_calls == 1
-    assert usage.coaching_calls == 0
+    assert dto1.hint_count == 2
+    assert DailyAIUsage.objects.count() == 0
 
-    # AtCoder untagged SourceProblem receives lazy topic backfill at zero extra API calls
-    ac.refresh_from_db()
-    assert ac.topics == ["dp"]
+    puzzle = Puzzle.objects.get(pk=dto1.id)
+    assert puzzle.hints == []
+    assert puzzle.takeaway == ""
+    assert has_cached_hint(dto1.id, 1) is False
+    assert has_cached_takeaway(dto1.id) is False
 
-    # Second draw on same SourceProblem hits memoized cache with 0 extra AI calls
-    dto2, cache_hit2 = draw_puzzle(filters, provider=provider, rng=random.Random(1))
+    # Second draw on same SourceProblem hits memoized Puzzle row
+    dto2, cache_hit2 = draw_puzzle(filters, rng=random.Random(1))
     assert cache_hit2 is True
     assert dto2.id == dto1.id
-    assert len(provider.calls) == 1
-    usage.refresh_from_db()
-    assert usage.generation_calls == 1
+    assert DailyAIUsage.objects.count() == 0
 
 
 def test_draw_puzzle_sets_is_rated_only_for_rated_band(db, make_source_problem):
     make_source_problem(external_id="cf:850A", raw_difficulty=850, normalized_difficulty=850)
-    provider = FakeLLMProvider()
-    rated_dto, _ = draw_puzzle(
-        ProblemFilter(platform="both", band="rated", player_rating=800),
-        provider=provider,
-    )
-    practice_dto, _ = draw_puzzle(
-        ProblemFilter(platform="both", band="warmup"),
-        provider=provider,
-    )
+    rated_dto, _ = draw_puzzle(ProblemFilter(platform="both", band="rated", player_rating=800))
+    practice_dto, _ = draw_puzzle(ProblemFilter(platform="both", band="warmup"))
     assert rated_dto.is_rated is True
     assert practice_dto.is_rated is False
 
@@ -84,7 +77,9 @@ def test_no_solution_or_rubric_leaked_in_public_or_partial_attempt_dtos(db, make
             missed_aspect="complexity",
         )
     )
-    dto, _ = draw_puzzle(ProblemFilter(platform="both", band="all"), provider=provider)
+    dto, _ = draw_puzzle(ProblemFilter(platform="both", band="all"))
+    assert len(provider.calls) == 0
+
     public_fields = {f.name for f in dataclasses.fields(PublicPuzzleDTO)}
     assert "completed_cpp" not in public_fields
     assert "cpp_snippet" not in public_fields
@@ -100,6 +95,7 @@ def test_no_solution_or_rubric_leaked_in_public_or_partial_attempt_dtos(db, make
     assert "There are N cakes" in str(fetched.statement_html)
     assert fetched.time_limit == "2s"
 
+    # Turn 1 Submit makes exactly ONE single LLM call (medium effort), never two!
     turn1 = submit_attempt(
         dto.id,
         history=[],
@@ -107,9 +103,13 @@ def test_no_solution_or_rubric_leaked_in_public_or_partial_attempt_dtos(db, make
         attempt_number=1,
         provider=provider,
     )
+    assert len(provider.calls) == 1
+    assert provider.calls[0][0] is CoachReplyWithTakeawaySchema
+    assert provider.calls[0][2] == "medium"
     assert turn1.is_finished is False
     assert turn1.resolution is None
     assert turn1.status == "partial"
+    assert has_cached_takeaway(dto.id) is False
 
     turn2 = submit_attempt(
         dto.id,
@@ -118,18 +118,31 @@ def test_no_solution_or_rubric_leaked_in_public_or_partial_attempt_dtos(db, make
         attempt_number=2,
         provider=provider,
     )
+    assert len(provider.calls) == 2
     assert turn2.is_finished is False
     assert turn2.resolution is None
 
 
-def test_submit_attempt_unlocks_resolution_on_solved_or_attempt_3(db, make_source_problem):
-    src = make_source_problem(external_id="cf:1500B", url="https://codeforces.com/problemset/problem/1500/B")
+def test_submit_attempt_single_call_lazy_solve_and_attempt_3_cache_takeaway_and_backfill_atcoder(
+    db, make_source_problem
+):
+    ac = make_source_problem(
+        external_id="ac:abc310_d",
+        platform=SourceProblem.Platform.ATCODER,
+        url="https://atcoder.jp/contests/abc310/tasks/abc310_d",
+        raw_difficulty=900,
+        normalized_difficulty=1400,
+        topics=[],
+    )
     provider_solve = FakeLLMProvider(
         coach_factory=lambda _: CoachReplySchema(
             status="solved", feedback="Spot on!", missed_aspect="none"
         )
     )
-    dto, _ = draw_puzzle(ProblemFilter(platform="both", band="all"), provider=provider_solve)
+    dto, _ = draw_puzzle(ProblemFilter(platform="atcoder", band="all"))
+    assert len(provider_solve.calls) == 0
+
+    # Turn 1 solve on uncached puzzle = ONE single LLM call, caches takeaway + backfills AtCoder topics
     res_solved = submit_attempt(
         dto.id,
         history=[],
@@ -137,59 +150,126 @@ def test_submit_attempt_unlocks_resolution_on_solved_or_attempt_3(db, make_sourc
         attempt_number=1,
         provider=provider_solve,
     )
+    assert len(provider_solve.calls) == 1
     assert res_solved.is_finished is True
     assert res_solved.resolution is not None
     assert not hasattr(res_solved.resolution, "completed_cpp")
     assert "dp[i-2]" in res_solved.resolution.takeaway
-    assert res_solved.resolution.original_url == src.url
+    assert res_solved.resolution.original_url == ac.url
+    assert res_solved.resolution.topics == ["dp"]
 
+    ac.refresh_from_db()
+    assert ac.topics == ["dp"]
+    assert has_cached_takeaway(dto.id) is True
+
+    # Subsequent reveal on same puzzle uses cached DB takeaway with 0 AI calls!
+    cached_rev = reveal_puzzle(dto.id)
+    assert "dp[i-2]" in cached_rev.takeaway
+    assert len(provider_solve.calls) == 1
+
+    # Attempt 3 miss on a brand-new uncached puzzle also resolves & caches in 1 single LLM call
+    src2 = make_source_problem(external_id="cf:1500B", url="https://codeforces.com/problemset/problem/1500/B")
+    dto2, _ = draw_puzzle(ProblemFilter(platform="codeforces", band="all"))
     provider_miss = FakeLLMProvider(
         coach_factory=lambda _: CoachReplySchema(
             status="incorrect", feedback="Good try! Let's check the solution.", missed_aspect="logic"
         )
     )
     res_final = submit_attempt(
-        dto.id,
+        dto2.id,
         history=[],
         user_answer="Random guess",
         attempt_number=3,
         provider=provider_miss,
     )
+    assert len(provider_miss.calls) == 1
     assert res_final.is_finished is True
     assert res_final.resolution is not None
+    assert res_final.resolution.original_url == src2.url
+    assert has_cached_takeaway(dto2.id) is True
+
+    # Subsequent coaching turn on already-cached puzzle uses plain CoachReplySchema
+    submit_attempt(
+        dto2.id,
+        history=[],
+        user_answer="Another try",
+        attempt_number=1,
+        provider=provider_miss,
+    )
+    assert provider_miss.calls[-1][0] is CoachReplySchema
 
     with pytest.raises(ValueError):
-        submit_attempt(dto.id, history=[], user_answer="x", attempt_number=4, provider=provider_miss)
+        submit_attempt(dto2.id, history=[], user_answer="x", attempt_number=4, provider=provider_miss)
 
 
-def test_hint_and_reveal_make_zero_ai_calls(db, make_source_problem):
+def test_lazy_hints_generate_once_on_first_tap_then_serve_from_cache(
+    db, make_source_problem, settings
+):
     make_source_problem(external_id="cf:1400C")
     provider = FakeLLMProvider()
-    dto, _ = draw_puzzle(ProblemFilter(platform="both", band="all"), provider=provider)
-    calls_before = len(provider.calls)
-    usage_before = DailyAIUsage.objects.get(date=timezone.localdate()).total_calls
+    dto, _ = draw_puzzle(ProblemFilter(platform="both", band="all"))
+    assert len(provider.calls) == 0
 
-    h1 = get_hint(dto.id, 1)
+    # First hint tap generates & caches BOTH hints in 1 low-effort AI call
+    h1 = get_hint(dto.id, 1, provider=provider)
+    assert h1
+    assert len(provider.calls) == 1
+    assert provider.calls[0][0] is HintsSchema
+    assert provider.calls[0][2] == "low"
+    usage = DailyAIUsage.objects.get(date=timezone.localdate())
+    assert usage.generation_calls == 1
+    assert usage.coaching_calls == 0
+
+    # Hint 2 and repeat Hint 1 serve from DB with 0 AI calls, even at 0 daily budget!
+    settings.DAILY_AI_BUDGET = 0
     h2 = get_hint(dto.id, 2)
-    resolution = reveal_puzzle(dto.id)
-
-    assert h1 and h2 and h1 != h2
-    assert "dp[i-2]" in resolution.takeaway
-    assert len(provider.calls) == calls_before
-    assert DailyAIUsage.objects.get(date=timezone.localdate()).total_calls == usage_before
+    h1_again = get_hint(dto.id, 1)
+    assert h2 and h1 != h2
+    assert h1_again == h1
+    assert len(provider.calls) == 1
+    usage.refresh_from_db()
+    assert usage.generation_calls == 1
 
     with pytest.raises(ValueError):
         get_hint(dto.id, 3)
 
 
+def test_lazy_reveal_generates_once_backfills_atcoder_then_serves_from_cache(
+    db, make_source_problem, settings
+):
+    ac = make_source_problem(
+        external_id="ac:abc280_d",
+        platform=SourceProblem.Platform.ATCODER,
+        raw_difficulty=700,
+        normalized_difficulty=1260,
+        topics=[],
+    )
+    provider = FakeLLMProvider()
+    dto, _ = draw_puzzle(ProblemFilter(platform="atcoder", band="all"))
+    assert len(provider.calls) == 0
+
+    # First reveal generates & caches takeaway + backfills AtCoder topics in 1 low-effort call
+    res1 = reveal_puzzle(dto.id, provider=provider)
+    assert "dp[i-2]" in res1.takeaway
+    assert res1.topics == ["dp"]
+    assert len(provider.calls) == 1
+    assert provider.calls[0][0] is TakeawaySchema
+    assert provider.calls[0][2] == "low"
+
+    ac.refresh_from_db()
+    assert ac.topics == ["dp"]
+
+    # Subsequent reveal serves from DB with 0 AI calls even with 0 daily budget & provider=None
+    settings.DAILY_AI_BUDGET = 0
+    res2 = reveal_puzzle(dto.id)
+    assert res2.takeaway == res1.takeaway
+    assert len(provider.calls) == 1
+
+
 def test_report_puzzle_flags_puzzle_and_excludes_it_from_future_draws(db, make_source_problem):
     src1 = make_source_problem(external_id="cf:1400D")
     src2 = make_source_problem(external_id="cf:1400E")
-    provider = FakeLLMProvider()
-    dto, _ = draw_puzzle(
-        ProblemFilter(platform="both", band="all", exclude_source_ids={src2.id}),
-        provider=provider,
-    )
+    dto, _ = draw_puzzle(ProblemFilter(platform="both", band="all", exclude_source_ids={src2.id}))
     assert dto.source_problem_id == src1.id
 
     report_puzzle(dto.id, PuzzleReport.Reason.WRONG_SOLUTION)
@@ -197,43 +277,47 @@ def test_report_puzzle_flags_puzzle_and_excludes_it_from_future_draws(db, make_s
     assert Puzzle.objects.get(pk=dto.id).is_flagged is True
 
     # Future draw skips the flagged source and picks src2
-    dto2, _ = draw_puzzle(ProblemFilter(platform="both", band="all"), provider=provider)
+    dto2, _ = draw_puzzle(ProblemFilter(platform="both", band="all"))
     assert dto2.source_problem_id == src2.id
 
 
-def test_daily_budget_blocks_new_ai_calls_but_allows_cached_hit(db, make_source_problem, settings):
+def test_daily_budget_blocks_new_ai_calls_but_allows_draw_and_cached_hint_reveal(
+    db, make_source_problem, settings
+):
     settings.DAILY_AI_BUDGET = 1
     src = make_source_problem(external_id="cf:1400F")
+    make_source_problem(external_id="cf:1400G")
     provider = FakeLLMProvider()
 
-    # First draw uses the 1 allowed call
-    dto, hit = draw_puzzle(ProblemFilter(platform="both", band="all"), provider=provider)
-    assert hit is False
+    # Drawing makes 0 AI calls -> budget untouched
+    dto, _ = draw_puzzle(ProblemFilter(platform="both", band="all", exclude_source_ids={src.id}))
+    assert DailyAIUsage.objects.count() == 0
 
-    # Same problem is cached -> still served even at budget cap!
-    dto2, hit2 = draw_puzzle(ProblemFilter(platform="both", band="all"), provider=provider)
-    assert hit2 is True
-    assert dto2.id == dto.id
+    # First Hint 1 uses the 1 allowed AI call
+    assert get_hint(dto.id, 1, provider=provider)
 
-    # A brand-new uncached source problem hits the daily budget cap
-    make_source_problem(external_id="cf:1400G")
+    # Cached Hint 2 still works even at daily budget cap
+    assert get_hint(dto.id, 2, provider=provider)
+
+    # Drawing another brand-new puzzle STILL works at daily budget cap (0 AI calls!)
+    dto2, _ = draw_puzzle(ProblemFilter(platform="both", band="all", exclude_source_ids={dto.source_problem_id}))
+    assert dto2.id != dto.id
+
+    # Uncached Reveal or Submit hits the daily budget cap
     with pytest.raises(DailyBudgetExceededError):
-        draw_puzzle(
-            ProblemFilter(platform="both", band="all", exclude_source_ids={src.id}),
-            provider=provider,
-        )
+        reveal_puzzle(dto.id, provider=provider)
+    with pytest.raises(DailyBudgetExceededError):
+        submit_attempt(dto.id, history=[], user_answer="dp", attempt_number=1, provider=provider)
 
 
 def test_publish_pack_is_immutable_and_validates_count_2_to_8(db, make_source_problem):
     for i in range(4):
         make_source_problem(external_id=f"cf:1600{i}", raw_difficulty=1500, normalized_difficulty=1500)
-    provider = FakeLLMProvider()
 
     preview = preview_pack(
         ProblemFilter(platform="both", band="all"),
         count=3,
         blind_mode=True,
-        provider=provider,
     )
     assert len(preview) == 3
     assert len({p.id for p in preview}) == 3
@@ -242,16 +326,14 @@ def test_publish_pack_is_immutable_and_validates_count_2_to_8(db, make_source_pr
         ProblemFilter(platform="both", band="all"),
         exclude_puzzle_ids=[p.id for p in preview],
         blind_mode=True,
-        provider=provider,
     )
     assert swapped.id not in {p.id for p in preview}
 
     pack = publish_pack("Tuesday DP Warm-up", [preview[0].id, preview[1].id, swapped.id], blind_mode=True)
     assert isinstance(pack, Pack)
 
-    calls_before = len(provider.calls)
     pack_view = get_pack_view(pack.code)
-    assert len(provider.calls) == calls_before  # 0 AI calls to load a published pack!
+    assert DailyAIUsage.objects.count() == 0  # 0 AI calls across preview, swap, publish, and load!
     assert pack_view["title"] == "Tuesday DP Warm-up"
     assert pack_view["blind_mode"] is True
     assert [p.id for p in pack_view["puzzles"]] == [preview[0].id, preview[1].id, swapped.id]
@@ -259,4 +341,4 @@ def test_publish_pack_is_immutable_and_validates_count_2_to_8(db, make_source_pr
     with pytest.raises(ValueError):
         publish_pack("Too Small", [preview[0].id])
     with pytest.raises(ValueError):
-        preview_pack(ProblemFilter(platform="both", band="all"), count=9, blind_mode=False, provider=provider)
+        preview_pack(ProblemFilter(platform="both", band="all"), count=9, blind_mode=False)
