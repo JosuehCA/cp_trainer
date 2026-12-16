@@ -230,7 +230,7 @@ def draw_random_source_problem(
     if filters.platform == "atcoder" and topic:
         raise NoEligibleProblemError(
             "empty_atcoder_topic",
-            f"No AtCoder problems are tagged '{topic}' yet. AtCoder topics populate automatically as puzzles are generated, or switch platform to Both/Codeforces.",
+            f"No AtCoder problems are tagged '{topic}' yet. AtCoder topics populate automatically as puzzles are solved or revealed, or switch platform to Both/Codeforces.",
         )
     raise NoEligibleProblemError(
         "no_match",

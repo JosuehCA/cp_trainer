@@ -111,16 +111,41 @@ STORAGES = {
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # CP Trainer configuration
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
-GEMINI_FALLBACK_MODEL = (
-    os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite,gemini-3.1-flash-lite").strip()
-    or "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6-luna").strip() or "gpt-6-luna"
+OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "").strip() or None
+OPENAI_REASONING_EFFORT_LAZY = (
+    os.environ.get("OPENAI_REASONING_EFFORT_LAZY", "low").strip() or "low"
 )
-GEMINI_THINKING_LEVEL = os.environ.get("GEMINI_THINKING_LEVEL", "medium").strip() or "medium"
+OPENAI_REASONING_EFFORT_COACH = (
+    os.environ.get("OPENAI_REASONING_EFFORT_COACH", "medium").strip() or "medium"
+)
 PACK_ADMIN_PASSPHRASE = os.environ.get("PACK_ADMIN_PASSPHRASE", "").strip()
 DAILY_AI_BUDGET = int(os.environ.get("DAILY_AI_BUDGET", "900"))
 CLIENT_AI_LIMIT_PER_MIN = int(os.environ.get("CLIENT_AI_LIMIT_PER_MIN", "12"))
 IP_AI_LIMIT_PER_MIN = int(os.environ.get("IP_AI_LIMIT_PER_MIN", "240"))
 AI_MAX_CONCURRENCY = int(os.environ.get("AI_MAX_CONCURRENCY", "4"))
 AI_TIMEOUT_SECONDS = float(os.environ.get("AI_TIMEOUT_SECONDS", "20"))
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "simple": {
+            "format": "%(asctime)s %(levelname)s %(name)s: %(message)s",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "simple",
+        },
+    },
+    "loggers": {
+        "trainer": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": True,
+        },
+    },
+}

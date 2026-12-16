@@ -38,6 +38,8 @@
           hx-vals='js:{"hint_index": document.getElementById("hint-btn").dataset.nextHint}'
           hx-target="#hints-area"
           hx-swap="beforeend"
+          hx-indicator="#coach-loading"
+          hx-disabled-elt="this"
         >
           Hint
         </button>
@@ -49,12 +51,14 @@
           hx-vals='{"blind_mode": "{% if blind_mode %}1{% else %}0{% endif %}", "is_rated": "{% if is_rated %}1{% else %}0{% endif %}"}'
           hx-target="#resolution-slot"
           hx-swap="innerHTML"
+          hx-indicator="#coach-loading"
+          hx-disabled-elt="this"
         >
           Reveal
         </button>
       </div>
       <div id="coach-loading" class="htmx-indicator loading-pill" aria-live="polite">
-        Coach is checking your idea…
+        Working…
       </div>
     </form>
   </div>
@@ -122,6 +126,8 @@
             hx-vals='js:{"hint_index": document.getElementById("hint-btn").dataset.nextHint}'
             hx-target="#hints-area"
             hx-swap="beforeend"
+            hx-indicator="#coach-loading"
+            hx-disabled-elt="this"
           >
             Hint
           </button>
@@ -133,12 +139,14 @@
             hx-vals='{"blind_mode": "{% if blind_mode %}1{% else %}0{% endif %}", "is_rated": "{% if is_rated %}1{% else %}0{% endif %}"}'
             hx-target="#resolution-slot"
             hx-swap="innerHTML"
+            hx-indicator="#coach-loading"
+            hx-disabled-elt="this"
           >
             Reveal
           </button>
         </div>
         <div id="coach-loading" class="htmx-indicator loading-pill" aria-live="polite">
-          Coach is checking your idea…
+          Working…
         </div>
       </form>
     </div>

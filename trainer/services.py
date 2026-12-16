@@ -10,9 +10,14 @@ from django.utils import timezone
 from django.utils.safestring import SafeString
 
 from trainer.ai.provider import LLMProvider
-from trainer.ai.tasks import evaluate_coaching_turn, generate_puzzle_from_source
+from trainer.ai.tasks import (
+    evaluate_coaching_turn,
+    generate_hints_from_source,
+    generate_takeaway_from_source,
+)
 from trainer.config import (
     CURRENT_PROMPT_VERSION,
+    DEFAULT_HINT_COUNT,
     MAX_ATTEMPTS,
     MAX_PACK_SIZE,
     MIN_PACK_SIZE,
@@ -61,7 +66,7 @@ class PublicPuzzleDTO:
     brief: str
     blind_mode: bool
     is_rated: bool
-    hint_count: int = 2
+    hint_count: int = DEFAULT_HINT_COUNT
     max_attempts: int = MAX_ATTEMPTS
 
 
@@ -116,7 +121,7 @@ def _to_public_dto(
         brief=formatted.preview_text,
         blind_mode=blind_mode,
         is_rated=is_rated,
-        hint_count=len(puzzle.hints or []),
+        hint_count=len(puzzle.hints) if puzzle.hints else DEFAULT_HINT_COUNT,
         max_attempts=MAX_ATTEMPTS,
     )
 
@@ -138,9 +143,10 @@ def _ensure_within_daily_budget() -> None:
     budget = getattr(settings, "DAILY_AI_BUDGET", 900)
     today = timezone.localdate()
     usage = DailyAIUsage.objects.filter(date=today).first()
-    if usage is not None and usage.total_calls >= budget:
+    total = usage.total_calls if usage is not None else 0
+    if total >= budget:
         raise DailyBudgetExceededError(
-            "Daily free-tier AI quota reached for today. Cached puzzles, hints, and reveals still work!"
+            "Daily AI quota reached for today. Drawing puzzles and cached hints/reveals still work!"
         )
 
 
@@ -157,11 +163,10 @@ def _record_ai_usage(kind: str) -> None:
         )
 
 
-def _get_or_generate_puzzle_for_source(
+def _get_or_create_puzzle_for_source(
     source: SourceProblem,
     *,
     prompt_version: str,
-    provider: LLMProvider,
 ) -> tuple[Puzzle, bool]:
     cached = (
         Puzzle.objects.select_related("source_problem")
@@ -176,47 +181,65 @@ def _get_or_generate_puzzle_for_source(
     if cached is not None:
         return cached, True
 
-    _ensure_within_daily_budget()
-    generated = generate_puzzle_from_source(source, provider)
-    _record_ai_usage("generation")
-
-    with transaction.atomic():
-        puzzle = Puzzle.objects.create(
-            source_problem=source,
-            prompt_version=prompt_version,
-            brief=source.title,
-            io_format="",
-            focus_prompt="",
-            cpp_snippet="",
-            completed_cpp="",
-            hints=generated.hints,
-            takeaway=generated.takeaway,
-            rubric=generated.rubric.model_dump(),
-            topics=generated.topics,
-        )
-        # Backfill AtCoder source topics for free from the generation output
-        if source.platform == SourceProblem.Platform.ATCODER and not source.topics:
-            merged_topics = normalize_topics(generated.topics)
-            if merged_topics:
-                source.topics = merged_topics
-                source.save(update_fields=["topics"])
-
+    puzzle = Puzzle.objects.create(
+        source_problem=source,
+        prompt_version=prompt_version,
+        brief=source.title,
+        io_format="",
+        focus_prompt="",
+        cpp_snippet="",
+        completed_cpp="",
+        hints=[],
+        takeaway="",
+        rubric={},
+        topics=list(source.topics or []),
+    )
     return puzzle, False
+
+
+def _cache_takeaway_and_topics(
+    puzzle: Puzzle,
+    *,
+    takeaway: str,
+    topics: list[str],
+) -> Puzzle:
+    cleaned_takeaway = (takeaway or "").strip()
+    normalized = normalize_topics(topics)
+    with transaction.atomic():
+        locked = (
+            Puzzle.objects.select_for_update()
+            .select_related("source_problem")
+            .get(pk=puzzle.pk)
+        )
+        update_fields: list[str] = []
+        if not (locked.takeaway or "").strip() and cleaned_takeaway:
+            locked.takeaway = cleaned_takeaway
+            update_fields.append("takeaway")
+        if not locked.topics and normalized:
+            locked.topics = normalized
+            update_fields.append("topics")
+        if update_fields:
+            locked.save(update_fields=update_fields)
+
+        source = locked.source_problem
+        if source.platform == SourceProblem.Platform.ATCODER and not source.topics and normalized:
+            source.topics = normalized
+            source.save(update_fields=["topics"])
+
+        return locked
 
 
 def draw_puzzle(
     filters: ProblemFilter,
     *,
     blind_mode: bool = False,
-    provider: LLMProvider,
     prompt_version: str = CURRENT_PROMPT_VERSION,
     rng: random.Random | None = None,
 ) -> tuple[PublicPuzzleDTO, bool]:
     source = draw_random_source_problem(filters, prompt_version=prompt_version, rng=rng)
-    puzzle, cache_hit = _get_or_generate_puzzle_for_source(
+    puzzle, cache_hit = _get_or_create_puzzle_for_source(
         source,
         prompt_version=prompt_version,
-        provider=provider,
     )
     is_rated = filters.band == "rated"
     return _to_public_dto(puzzle, blind_mode=blind_mode, is_rated=is_rated), cache_hit
@@ -229,6 +252,22 @@ def get_public_puzzle(
     if puzzle is None:
         raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
     return _to_public_dto(puzzle, blind_mode=blind_mode, is_rated=is_rated)
+
+
+def has_cached_hint(puzzle_id: str, hint_index: int) -> bool:
+    if hint_index not in (1, 2):
+        raise ValueError("hint_index must be 1 or 2.")
+    puzzle = Puzzle.objects.filter(pk=puzzle_id).only("id", "hints").first()
+    if puzzle is None:
+        raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
+    return len(puzzle.hints or []) >= hint_index
+
+
+def has_cached_takeaway(puzzle_id: str) -> bool:
+    puzzle = Puzzle.objects.filter(pk=puzzle_id).only("id", "takeaway").first()
+    if puzzle is None:
+        raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
+    return bool((puzzle.takeaway or "").strip())
 
 
 def submit_attempt(
@@ -259,6 +298,8 @@ def submit_attempt(
         if isinstance(turn, dict)
     ]
 
+    needs_takeaway = not bool((puzzle.takeaway or "").strip())
+
     _ensure_within_daily_budget()
     reply = evaluate_coaching_turn(
         puzzle=puzzle,
@@ -266,11 +307,33 @@ def submit_attempt(
         user_answer=cleaned_answer,
         attempt_number=attempt_number,
         provider=provider,
+        include_takeaway=needs_takeaway,
     )
     _record_ai_usage("coaching")
 
     is_finished = reply.status == "solved" or attempt_number >= MAX_ATTEMPTS
-    resolution = _to_resolution_dto(puzzle) if is_finished else None
+    resolution: ResolutionDTO | None = None
+    if is_finished:
+        if needs_takeaway:
+            reply_takeaway = (getattr(reply, "takeaway", "") or "").strip()
+            reply_topics = list(getattr(reply, "topics", []) or [])
+            if reply_takeaway:
+                puzzle = _cache_takeaway_and_topics(
+                    puzzle,
+                    takeaway=reply_takeaway,
+                    topics=reply_topics,
+                )
+            else:
+                _ensure_within_daily_budget()
+                generated = generate_takeaway_from_source(puzzle.source_problem, provider)
+                _record_ai_usage("generation")
+                puzzle = _cache_takeaway_and_topics(
+                    puzzle,
+                    takeaway=generated.takeaway,
+                    topics=generated.topics,
+                )
+        resolution = _to_resolution_dto(puzzle)
+
     return AttemptResultDTO(
         attempt_number=attempt_number,
         status=reply.status,
@@ -281,22 +344,60 @@ def submit_attempt(
     )
 
 
-def get_hint(puzzle_id: str, hint_index: int) -> str:
+def get_hint(
+    puzzle_id: str,
+    hint_index: int,
+    *,
+    provider: LLMProvider | None = None,
+) -> str:
     if hint_index not in (1, 2):
         raise ValueError("hint_index must be 1 or 2.")
-    puzzle = Puzzle.objects.filter(pk=puzzle_id).first()
-    if puzzle is None:
-        raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
-    hints = puzzle.hints or []
-    if len(hints) < hint_index:
-        raise ValueError(f"Hint {hint_index} unavailable for puzzle '{puzzle_id}'.")
-    return str(hints[hint_index - 1])
-
-
-def reveal_puzzle(puzzle_id: str) -> ResolutionDTO:
     puzzle = Puzzle.objects.select_related("source_problem").filter(pk=puzzle_id).first()
     if puzzle is None:
         raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
+
+    hints = puzzle.hints or []
+    if len(hints) >= hint_index:
+        return str(hints[hint_index - 1])
+
+    if provider is None:
+        raise ValueError("provider is required to generate uncached hints.")
+
+    _ensure_within_daily_budget()
+    generated = generate_hints_from_source(puzzle.source_problem, provider)
+    _record_ai_usage("generation")
+
+    with transaction.atomic():
+        locked = Puzzle.objects.select_for_update().get(pk=puzzle.pk)
+        if len(locked.hints or []) < DEFAULT_HINT_COUNT:
+            locked.hints = list(generated.hints)
+            locked.save(update_fields=["hints"])
+        return str(locked.hints[hint_index - 1])
+
+
+def reveal_puzzle(
+    puzzle_id: str,
+    *,
+    provider: LLMProvider | None = None,
+) -> ResolutionDTO:
+    puzzle = Puzzle.objects.select_related("source_problem").filter(pk=puzzle_id).first()
+    if puzzle is None:
+        raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
+
+    if (puzzle.takeaway or "").strip():
+        return _to_resolution_dto(puzzle)
+
+    if provider is None:
+        raise ValueError("provider is required to generate an uncached takeaway.")
+
+    _ensure_within_daily_budget()
+    generated = generate_takeaway_from_source(puzzle.source_problem, provider)
+    _record_ai_usage("generation")
+    puzzle = _cache_takeaway_and_topics(
+        puzzle,
+        takeaway=generated.takeaway,
+        topics=generated.topics,
+    )
     return _to_resolution_dto(puzzle)
 
 
@@ -319,7 +420,6 @@ def preview_pack(
     *,
     count: int,
     blind_mode: bool,
-    provider: LLMProvider,
     rng: random.Random | None = None,
 ) -> list[PublicPuzzleDTO]:
     if not (MIN_PACK_SIZE <= count <= MAX_PACK_SIZE):
@@ -330,7 +430,7 @@ def preview_pack(
     results: list[PublicPuzzleDTO] = []
     for _ in range(count):
         step_filter = replace(filters, band=effective_band, exclude_source_ids=excluded)
-        dto, _ = draw_puzzle(step_filter, blind_mode=blind_mode, provider=provider, rng=rng)
+        dto, _ = draw_puzzle(step_filter, blind_mode=blind_mode, rng=rng)
         results.append(dto)
         excluded = excluded | {dto.source_problem_id}
     return results
@@ -341,7 +441,6 @@ def swap_pack_slot(
     *,
     exclude_puzzle_ids: list[str],
     blind_mode: bool,
-    provider: LLMProvider,
     rng: random.Random | None = None,
 ) -> PublicPuzzleDTO:
     existing_source_ids = set(
@@ -353,7 +452,7 @@ def swap_pack_slot(
         band=effective_band,
         exclude_source_ids=set(filters.exclude_source_ids) | existing_source_ids,
     )
-    dto, _ = draw_puzzle(step_filter, blind_mode=blind_mode, provider=provider, rng=rng)
+    dto, _ = draw_puzzle(step_filter, blind_mode=blind_mode, rng=rng)
     return dto
 
 

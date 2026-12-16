@@ -31,6 +31,8 @@ from trainer.services import (
     get_hint,
     get_pack_view,
     get_public_puzzle,
+    has_cached_hint,
+    has_cached_takeaway,
     preview_pack,
     publish_pack,
     report_puzzle,
@@ -158,7 +160,7 @@ def _extract_passphrase(request: HttpRequest) -> str | None:
 
 def _throttle_message(reason: str, retry_after: int) -> str:
     if reason == "daily_budget_exceeded":
-        return "Today's free-tier AI quota is full. Shared puzzles, hints, and reveals still work!"
+        return "Today's daily AI quota is full. Drawing puzzles and cached hints/reveals still work!"
     if reason == "ip_rate_limit":
         return f"Club Wi-Fi is busy right now—please retry in ~{retry_after}s."
     return f"Slow down a moment—please wait {retry_after}s before your next AI request."
@@ -274,52 +276,12 @@ def service_worker_view(request: HttpRequest) -> HttpResponse:
 @require_POST
 def api_next_puzzle(request: HttpRequest) -> HttpResponse:
     token, created = get_or_create_client_token(request)
-    prefetched_id = (request.POST.get("prefetched_puzzle_id") or "").strip()
     filters, blind_mode = _parse_filter_from_post(request)
-
-    if prefetched_id:
-        try:
-            puzzle = get_public_puzzle(
-                prefetched_id,
-                blind_mode=blind_mode,
-                is_rated=(filters.band == "rated"),
-            )
-            response = render(
-                request,
-                "trainer/partials/puzzle_card.html",
-                {
-                    **_base_ui_context(),
-                    "puzzle": puzzle,
-                    "attempt_number": 1,
-                    "history_json": "[]",
-                },
-            )
-            return _attach_client_cookie(response, token, created)
-        except PuzzleNotFoundError:
-            pass
-
-    decision = check_ai_request_allowed(
-        token,
-        get_client_ip(request),
-        check_daily_budget=False,  # Cache hits still work even if daily AI budget is full
-    )
-    if not decision.allowed:
-        response = render(
-            request,
-            "trainer/partials/error_banner.html",
-            {
-                "error_title": "Rate limit reached",
-                "error_message": _throttle_message(decision.reason, decision.retry_after_seconds),
-            },
-            status=429,
-        )
-        return _attach_client_cookie(response, token, created)
 
     try:
         puzzle, _ = draw_puzzle(
             filters,
             blind_mode=blind_mode,
-            provider=get_default_provider(),
         )
     except NoEligibleProblemError as exc:
         response = render(
@@ -329,16 +291,6 @@ def api_next_puzzle(request: HttpRequest) -> HttpResponse:
                 "error_title": "No matching puzzle right now",
                 "error_message": str(exc),
                 "empty_reason": exc.reason,
-            },
-        )
-        return _attach_client_cookie(response, token, created)
-    except (DailyBudgetExceededError, AIRateLimitError, AIGenerationError) as exc:
-        response = render(
-            request,
-            "trainer/partials/error_banner.html",
-            {
-                "error_title": "Could not load puzzle",
-                "error_message": str(exc),
             },
         )
         return _attach_client_cookie(response, token, created)
@@ -354,51 +306,6 @@ def api_next_puzzle(request: HttpRequest) -> HttpResponse:
         },
     )
     return _attach_client_cookie(response, token, created)
-
-
-@require_POST
-def api_prefetch_puzzle(request: HttpRequest) -> HttpResponse:
-    token, created = get_or_create_client_token(request)
-    decision = check_ai_request_allowed(
-        token,
-        get_client_ip(request),
-        check_daily_budget=False,
-    )
-    if not decision.allowed:
-        return _attach_client_cookie(
-            JsonResponse({"ok": False, "reason": decision.reason}, status=429),
-            token,
-            created,
-        )
-
-    filters, blind_mode = _parse_filter_from_post(request)
-    try:
-        puzzle, cache_hit = draw_puzzle(
-            filters,
-            blind_mode=blind_mode,
-            provider=get_default_provider(),
-        )
-    except (NoEligibleProblemError, DailyBudgetExceededError, AIRateLimitError, AIGenerationError) as exc:
-        return _attach_client_cookie(
-            JsonResponse({"ok": False, "error": str(exc)}, status=200),
-            token,
-            created,
-        )
-
-    return _attach_client_cookie(
-        JsonResponse(
-            {
-                "ok": True,
-                "puzzle_id": puzzle.id,
-                "source_problem_id": puzzle.source_problem_id,
-                "blind_mode": puzzle.blind_mode,
-                "is_rated": puzzle.is_rated,
-                "cache_hit": cache_hit,
-            }
-        ),
-        token,
-        created,
-    )
 
 
 def _render_attempt_retry_state(
@@ -551,15 +458,53 @@ def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
 
 @require_POST
 def api_get_hint(request: HttpRequest, puzzle_id: str) -> HttpResponse:
+    token, created = get_or_create_client_token(request)
     hint_index = _parse_int(request.POST.get("hint_index"), 1) or 1
     try:
-        hint_text = get_hint(puzzle_id, hint_index)
+        cached = has_cached_hint(puzzle_id, hint_index)
     except PuzzleNotFoundError as exc:
         raise Http404(str(exc)) from exc
     except ValueError as exc:
-        return HttpResponse(str(exc), status=400)
+        return _attach_client_cookie(HttpResponse(str(exc), status=400), token, created)
 
-    return render(
+    if not cached:
+        decision = check_ai_request_allowed(token, get_client_ip(request))
+        if not decision.allowed:
+            resp = render(
+                request,
+                "trainer/partials/error_banner.html",
+                {
+                    "error_title": "Hint paused",
+                    "error_message": _throttle_message(
+                        decision.reason, decision.retry_after_seconds
+                    ),
+                },
+                status=429,
+            )
+            return _attach_client_cookie(resp, token, created)
+
+    try:
+        hint_text = get_hint(
+            puzzle_id,
+            hint_index,
+            provider=None if cached else get_default_provider(),
+        )
+    except PuzzleNotFoundError as exc:
+        raise Http404(str(exc)) from exc
+    except ValueError as exc:
+        return _attach_client_cookie(HttpResponse(str(exc), status=400), token, created)
+    except (DailyBudgetExceededError, AIRateLimitError, AIGenerationError) as exc:
+        resp = render(
+            request,
+            "trainer/partials/error_banner.html",
+            {
+                "error_title": "Could not load hint",
+                "error_message": str(exc),
+            },
+        )
+        return _attach_client_cookie(resp, token, created)
+
+    resp = render(
         request,
         "trainer/partials/hint_box.html",
         {
@@ -569,18 +514,54 @@ def api_get_hint(request: HttpRequest, puzzle_id: str) -> HttpResponse:
             "hint_text": hint_text,
         },
     )
+    return _attach_client_cookie(resp, token, created)
 
 
 @require_POST
 def api_reveal_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
+    token, created = get_or_create_client_token(request)
     blind_mode = _parse_bool(request.POST.get("blind_mode"))
     is_rated = _parse_bool(request.POST.get("is_rated"))
     try:
-        resolution = reveal_puzzle(puzzle_id)
+        cached = has_cached_takeaway(puzzle_id)
     except PuzzleNotFoundError as exc:
         raise Http404(str(exc)) from exc
 
-    return render(
+    if not cached:
+        decision = check_ai_request_allowed(token, get_client_ip(request))
+        if not decision.allowed:
+            resp = render(
+                request,
+                "trainer/partials/error_banner.html",
+                {
+                    "error_title": "Reveal paused",
+                    "error_message": _throttle_message(
+                        decision.reason, decision.retry_after_seconds
+                    ),
+                },
+                status=429,
+            )
+            return _attach_client_cookie(resp, token, created)
+
+    try:
+        resolution = reveal_puzzle(
+            puzzle_id,
+            provider=None if cached else get_default_provider(),
+        )
+    except PuzzleNotFoundError as exc:
+        raise Http404(str(exc)) from exc
+    except (DailyBudgetExceededError, AIRateLimitError, AIGenerationError) as exc:
+        resp = render(
+            request,
+            "trainer/partials/error_banner.html",
+            {
+                "error_title": "Could not reveal solution",
+                "error_message": str(exc),
+            },
+        )
+        return _attach_client_cookie(resp, token, created)
+
+    resp = render(
         request,
         "trainer/partials/resolution_card.html",
         {
@@ -594,6 +575,7 @@ def api_reveal_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
             "attempt_number": 0,
         },
     )
+    return _attach_client_cookie(resp, token, created)
 
 
 @require_POST
@@ -629,28 +611,6 @@ def api_pack_preview(request: HttpRequest) -> HttpResponse:
             created,
         )
 
-    decision = check_ai_request_allowed(
-        token,
-        get_client_ip(request),
-        check_daily_budget=False,
-    )
-    if not decision.allowed:
-        return _attach_client_cookie(
-            render(
-                request,
-                "trainer/partials/error_banner.html",
-                {
-                    "error_title": "Rate limit reached",
-                    "error_message": _throttle_message(
-                        decision.reason, decision.retry_after_seconds
-                    ),
-                },
-                status=429,
-            ),
-            token,
-            created,
-        )
-
     filters, blind_mode = _parse_filter_from_post(request)
     if filters.band == "rated":
         filters = ProblemFilter(
@@ -666,9 +626,8 @@ def api_pack_preview(request: HttpRequest) -> HttpResponse:
             filters,
             count=count,
             blind_mode=blind_mode,
-            provider=get_default_provider(),
         )
-    except (ValueError, NoEligibleProblemError, DailyBudgetExceededError, AIRateLimitError, AIGenerationError) as exc:
+    except (ValueError, NoEligibleProblemError) as exc:
         return _attach_client_cookie(
             render(
                 request,
@@ -741,37 +700,13 @@ def api_pack_swap(request: HttpRequest) -> HttpResponse:
         "filter_max": filters.max_rating or "",
     }
 
-    decision = check_ai_request_allowed(
-        token,
-        get_client_ip(request),
-        check_daily_budget=False,
-    )
-    if not decision.allowed:
-        return _attach_client_cookie(
-            render(
-                request,
-                "trainer/partials/pack_preview.html",
-                {
-                    **base_ctx,
-                    "puzzles": _existing_puzzles(),
-                    "swap_error": _throttle_message(
-                        decision.reason, decision.retry_after_seconds
-                    ),
-                },
-                status=429,
-            ),
-            token,
-            created,
-        )
-
     try:
         replacement = swap_pack_slot(
             filters,
             exclude_puzzle_ids=current_ids,
             blind_mode=blind_mode,
-            provider=get_default_provider(),
         )
-    except (NoEligibleProblemError, DailyBudgetExceededError, AIRateLimitError, AIGenerationError) as exc:
+    except NoEligibleProblemError as exc:
         return _attach_client_cookie(
             render(
                 request,

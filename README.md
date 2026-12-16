@@ -1,6 +1,6 @@
 # CP Trainer
 
-A phone-first, AI-backed competitive programming puzzle trainer built with **Django + HTMX + Google Gemini (`google-genai`)**. It turns real Codeforces and AtCoder problems into focused **1–3 minute** C++ snippet puzzles with a single `// TODO - CODE HERE` step and Socratic coaching (up to 3 turns).
+A phone-first, AI-backed competitive programming puzzle trainer built with **Django + HTMX + OpenAI (`openai` Responses API, `gpt-6-luna`)**. It turns real Codeforces and AtCoder problems into focused **1–3 minute** pure problem-solving drills—opening any puzzle instantaneously from the DB with **0 AI calls** and evaluating your algorithmic idea in plain English, pseudocode, or math shorthand with Socratic coaching (up to 3 turns).
 
 - **Rated vs. Practice mode:** Rated mode auto-matches random-topic puzzles near your local Elo (starts at `800`) to prevent rating farming; Practice mode lets you drill any difficulty band, custom range, or any of the 36 official Codeforces topics.
 - **Blind mode:** Hide platform & rating badges before starting so difficulty never biases your thinking.
@@ -21,7 +21,7 @@ pip install -e ".[dev]"
 
 # 2. Configure environment
 cp .env.example .env
-# Edit .env and set GEMINI_API_KEY (from https://aistudio.google.com/apikey)
+# Edit .env and set OPENAI_API_KEY (default model: gpt-6-luna; optional OPENAI_BASE_URL)
 
 # 3. Migrate, seed the 20 bundled CF/AtCoder starter problems, and run
 python manage.py migrate
@@ -31,7 +31,7 @@ python manage.py runserver
 
 Open `http://127.0.0.1:8000` on your laptop (or phone over local Wi-Fi via `python manage.py runserver 0.0.0.0:8000`).
 
-### Running Tests (100% offline, zero Gemini calls)
+### Running Tests (100% offline, zero OpenAI calls)
 
 ```bash
 pytest -v
@@ -86,12 +86,12 @@ gcloud run deploy cp-trainer \
   --min-instances 0 \
   --max-instances 1 \
   --concurrency 80 \
-  --set-env-vars "DEBUG=false,GEMINI_MODEL=gemini-3.8-flash,GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite,DAILY_AI_BUDGET=900"
+  --set-env-vars "DEBUG=false,OPENAI_MODEL=gpt-6-luna,OPENAI_REASONING_EFFORT_LAZY=low,OPENAI_REASONING_EFFORT_COACH=medium,DAILY_AI_BUDGET=900"
 ```
 
-Then set your secrets (`SECRET_KEY`, `DATABASE_URL`, `GEMINI_API_KEY`, `PACK_ADMIN_PASSPHRASE`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`) via Cloud Run environment variables / Secret Manager (or automate deployments on push via GitHub Actions with an Artifact Registry cleanup policy to stay within the 0.5 GB Always Free storage limit).
+Then set your secrets (`SECRET_KEY`, `DATABASE_URL`, `OPENAI_API_KEY`, `PACK_ADMIN_PASSPHRASE`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, plus optional `OPENAI_BASE_URL`) via Cloud Run environment variables / Secret Manager (or automate deployments on push via GitHub Actions with an Artifact Registry cleanup policy to stay within the 0.5 GB Always Free storage limit).
 
-- `--max-instances 1 --concurrency 80` keeps all ~40 concurrent club students sharing one container so the in-process Gemini queue and NAT-safe rate limiter work without Redis.
+- `--max-instances 1 --concurrency 80` keeps all ~40 concurrent club students sharing one container so the in-process AI concurrency semaphore and NAT-safe rate limiter work without Redis.
 - `--min-instances 0` scales to zero when idle (~2–5s wake-up on the first visit).
 
 *(Alternative: `render.yaml` is also included if you prefer one-click Render Free Web Service hosting.)*
@@ -102,7 +102,7 @@ Then set your secrets (`SECRET_KEY`, `DATABASE_URL`, `GEMINI_API_KEY`, `PACK_ADM
 
 - `trainer/models.py` & `trainer/problem_bank.py` — Django ORM tables, AtCoder→CF difficulty normalization, eligibility filters, and uniform random selection.
 - `trainer/ingestion.py` — Deterministic parsers & idempotent upserts for `open-r1/codeforces` and `deepmind/code_contests` + Kenkoooo.
-- `trainer/ai/` — `LLMProvider` abstraction, Pydantic output schemas (`// TODO - CODE HERE` validation), Socratic & grounded prompts, and `GeminiProvider` (`google-genai` Interactions API with `gemini-3.8-flash` → `gemini-3.5-flash-lite` 429 failover).
-- `trainer/services.py` — Game rules: memoized random draws, AtCoder topic backfill, 3-attempt coaching loop, strict solution non-leakage gating, hints/reveal (0 AI calls), and immutable club packs.
+- `trainer/ai/` — `LLMProvider` abstraction, strict Pydantic output schemas (`HintsSchema`, `TakeawaySchema`, `CoachReplySchema`, `CoachReplyWithTakeawaySchema`), Socratic & grounded prompts, and `OpenAIProvider` (`openai` Responses API running `gpt-6-luna` with per-task reasoning effort and `INFO` token usage logging).
+- `trainer/services.py` — Game rules: 0-AI-call memoized random draws and club pack preview/swap, single-call lazy coaching & takeaway caching, lazy hint/reveal caching with AtCoder topic backfill, strict solution non-leakage gating, and immutable club packs.
 - `trainer/throttling.py` — NAT-safe layered throttling (~40 concurrent students on one school Wi-Fi IP), DB-backed `DailyAIUsage` budget cap, and constant-time passphrase verification.
 - `trainer/views.py`, `templates/`, `static/` — Thin HTMX views + mobile-first dark PWA UI (`localStorage` solo Elo/streak/history and `/p/<id>` returning-visitor restore).

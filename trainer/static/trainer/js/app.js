@@ -8,9 +8,6 @@
   const DEFAULT_RATING = parseInt(bodyDataset.defaultRating || "800", 10);
   const ELO_K = parseInt(bodyDataset.eloK || "32", 10);
 
-  let engagedCurrentPuzzle = false;
-  let prefetchedPuzzle = null;
-  let prefetchInFlight = false;
   let hintsUsedOnActive = 0;
 
   function loadState() {
@@ -56,11 +53,6 @@
     const m = String(d.getMonth() + 1).padStart(2, "0");
     const day = String(d.getDate()).padStart(2, "0");
     return `${y}-${m}-${day}`;
-  }
-
-  function getCsrfToken() {
-    const meta = document.querySelector('meta[name="csrf-token"]');
-    return meta ? meta.getAttribute("content") || "" : "";
   }
 
   function syncHeaderStats() {
@@ -195,47 +187,6 @@
     return state.puzzleHistory[puzzleId];
   }
 
-  function triggerPostEngagementPrefetch() {
-    const form = document.getElementById("play-filter-form");
-    if (!form || engagedCurrentPuzzle || prefetchInFlight || prefetchedPuzzle) return;
-    engagedCurrentPuzzle = true;
-    prefetchInFlight = true;
-
-    syncHeaderStats();
-    const body = new URLSearchParams(new FormData(form));
-    body.delete("prefetched_puzzle_id");
-
-    const card = document.getElementById("active-puzzle-card");
-    if (card && card.dataset.sourceId) {
-      const currentExclude = JSON.parse(body.get("exclude_source_ids") || "[]");
-      const srcId = parseInt(card.dataset.sourceId, 10);
-      if (Number.isFinite(srcId) && !currentExclude.includes(srcId)) {
-        currentExclude.push(srcId);
-        body.set("exclude_source_ids", JSON.stringify(currentExclude));
-      }
-    }
-
-    fetch("/api/puzzles/prefetch", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "X-CSRFToken": getCsrfToken(),
-      },
-      body: body.toString(),
-      credentials: "same-origin",
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data && data.ok && data.puzzle_id) {
-          prefetchedPuzzle = data;
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        prefetchInFlight = false;
-      });
-  }
-
   function syncHintButtonState() {
     const hintBtn = document.getElementById("hint-btn");
     if (!hintBtn) return;
@@ -340,7 +291,6 @@
     saveState(state);
     syncHeaderStats();
     updatePackUi();
-    triggerPostEngagementPrefetch();
   }
 
   function updatePackUi() {
@@ -591,39 +541,19 @@
           other.setAttribute("aria-pressed", active ? "true" : "false");
         });
         if (practiceBox) practiceBox.hidden = mode !== "practice";
-        prefetchedPuzzle = null;
       });
     });
 
-    if (bandSelect) bandSelect.addEventListener("change", () => {
-      updateBandVisibility();
-      prefetchedPuzzle = null;
-    });
-    if (platformSelect) platformSelect.addEventListener("change", () => {
-      updateCustomLabels();
-      prefetchedPuzzle = null;
-    });
-    for (const id of ["filter-topic", "filter-min-rating", "filter-max-rating", "filter-blind"]) {
-      const el = document.getElementById(id);
-      if (el) {
-        el.addEventListener("change", () => {
-          prefetchedPuzzle = null;
-        });
-      }
-    }
+    if (bandSelect) bandSelect.addEventListener("change", updateBandVisibility);
+    if (platformSelect) platformSelect.addEventListener("change", updateCustomLabels);
 
     const playForm = document.getElementById("play-filter-form");
     if (playForm) {
       playForm.addEventListener("htmx:configRequest", (evt) => {
         const state = loadState();
         syncHeaderStats();
-        const pfId = prefetchedPuzzle ? prefetchedPuzzle.puzzle_id : "";
         evt.detail.parameters.player_rating = String(state.rating);
         evt.detail.parameters.exclude_source_ids = JSON.stringify(state.seenSourceIds || []);
-        evt.detail.parameters.prefetched_puzzle_id = pfId;
-        const pfInput = document.getElementById("filter-prefetched-id");
-        if (pfInput) pfInput.value = "";
-        prefetchedPuzzle = null;
       });
     }
 
@@ -697,9 +627,6 @@
         if (pass) {
           evt.detail.headers["X-Pack-Passphrase"] = pass;
         }
-      }
-      if (path.includes("/attempt") || path.includes("/hint") || path.includes("/reveal")) {
-        triggerPostEngagementPrefetch();
       }
     });
 
@@ -798,7 +725,6 @@
           (target.id === "active-puzzle-card" ? target : null)
         : null;
       if (activeCard) {
-        engagedCurrentPuzzle = false;
         hintsUsedOnActive = 0;
         syncHintButtonState();
         recordSeenSourceId(activeCard.dataset.sourceId);
@@ -816,6 +742,7 @@
       });
       const hintCards = document.querySelectorAll("#hints-area .hint-card");
       if (hintCards.length > hintsUsedOnActive) {
+        document.querySelectorAll("#hints-area .alert-banner").forEach((el) => el.remove());
         hintsUsedOnActive = hintCards.length;
         const card = document.getElementById("active-puzzle-card");
         if (card?.dataset.puzzleId) {

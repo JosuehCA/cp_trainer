@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
 from trainer.ai.provider import AIGenerationError, FakeLLMProvider
-from trainer.ai.schemas import CoachReplySchema
+from trainer.ai.schemas import CoachReplySchema, HintsSchema, TakeawaySchema
 from trainer.models import SourceProblem
 
 
@@ -16,6 +18,11 @@ def override_fake_provider(monkeypatch):
         return provider
 
     return _set
+
+
+class _ExplodingProvider:
+    def generate_structured(self, *args, **kwargs):
+        raise AssertionError("No AI call should be made on this endpoint!")
 
 
 def test_home_page_renders_rated_practice_filters_blind_toggle_and_no_python_toggle(client, db):
@@ -30,12 +37,59 @@ def test_home_page_renders_rated_practice_filters_blind_toggle_and_no_python_tog
     assert "AtCoder" in body
     assert "two pointers" in body
     assert "2-sat" in body
+    assert "prefetched_puzzle_id" not in body
     # No Python snippet toggle anywhere in the page
     assert "python_snippet" not in body.lower()
     assert ">Python<" not in body
 
 
-def test_no_solution_or_rubric_leaked_in_initial_or_partial_responses(
+def test_draw_shared_and_pack_endpoints_make_zero_ai_calls_and_prefetch_removed(
+    client, db, settings, make_source_problem, override_fake_provider
+):
+    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    for i in range(3):
+        make_source_problem(external_id=f"cf:150{i}X", raw_difficulty=1500, normalized_difficulty=1500)
+    override_fake_provider(_ExplodingProvider())
+
+    # 1. Draw puzzle -> 0 AI calls
+    draw_resp = client.post("/api/puzzles/next", {"mode": "practice", "band": "all"})
+    assert draw_resp.status_code == 200
+    puzzle_id = re.search(r'data-puzzle-id="([a-z0-9]{8})"', draw_resp.content.decode()).group(1)
+
+    # 2. Shared puzzle -> 0 AI calls
+    shared_resp = client.get(f"/p/{puzzle_id}")
+    assert shared_resp.status_code == 200
+
+    # 3. Pack preview & swap -> 0 AI calls
+    preview_resp = client.post(
+        "/api/packs/preview",
+        {"band": "all", "platform": "both", "count": "2", "title": "Instant Pack"},
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert preview_resp.status_code == 200
+    pub_html = preview_resp.content.decode().split('id="pack-publish-form"', 1)[1]
+    ids = re.findall(r'name="puzzle_ids"\s+value="([a-z0-9]{8})"', pub_html)
+    assert len(ids) == 2
+
+    swap_resp = client.post(
+        "/api/packs/swap",
+        {
+            "title": "Instant Pack",
+            "slot_index": "0",
+            "band": "all",
+            "platform": "both",
+            "puzzle_ids": ids,
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert swap_resp.status_code == 200
+
+    # 4. Removed background prefetch endpoint -> 404
+    prefetch_resp = client.post("/api/puzzles/prefetch", {"mode": "practice", "band": "all"})
+    assert prefetch_resp.status_code == 404
+
+
+def test_no_solution_or_rubric_leaked_in_initial_or_partial_responses_and_lazy_hint_reveal_caching(
     client, db, make_source_problem, override_fake_provider
 ):
     make_source_problem(external_id="cf:1500Z", raw_difficulty=1500, normalized_difficulty=1500)
@@ -54,46 +108,62 @@ def test_no_solution_or_rubric_leaked_in_initial_or_partial_responses(
         {"mode": "practice", "band": "all", "platform": "both"},
     )
     assert resp.status_code == 200
+    assert len(provider.calls) == 0  # 0 AI calls to open!
     html = resp.content.decode("utf-8")
     assert "Sample Test Cases" in html
     assert "3\n2 5 1" in html
-    assert "Sample explanation" in html  # Collapsed details toggle shown when sample_note exists
-    assert "<details class=\"sample-note-details\">" in html
-    assert "// TODO - CODE HERE" not in html  # No C++ snippet spoiler!
+    assert "Sample explanation" in html
+    assert '<details class="sample-note-details">' in html
+    assert "// TODO - CODE HERE" not in html
     assert "language-cpp" not in html
     assert "snippet-focus" not in html
     assert "dp[i-2]" not in html
     assert "Define dp[i] as the best score" not in html
-    assert "rolling variables prev1" not in html
 
-    # Extract puzzle ID from rendered data-puzzle-id attribute
-    import re
+    puzzle_id = re.search(r'data-puzzle-id="([a-z0-9]{8})"', html).group(1)
 
-    match = re.search(r'data-puzzle-id="([a-z0-9]{8})"', html)
-    assert match is not None
-    puzzle_id = match.group(1)
-
-    # Turn 1 partial response still must not leak solution or rubric
+    # Turn 1 partial response: 1 single AI call and still must not leak solution or rubric
     resp_t1 = client.post(
         f"/api/puzzles/{puzzle_id}/attempt",
         {"attempt_number": "1", "answer": "Use a nested loop over j < i", "history": "[]"},
     )
     assert resp_t1.status_code == 200
+    assert len(provider.calls) == 1
     html_t1 = resp_t1.content.decode("utf-8")
     assert "watch out for O(N^2)" in html_t1
     assert "dp[i-2]" not in html_t1
     assert "Define dp[i] as the best score" not in html_t1
 
-    # Reveal unlocks Solution Idea (no C++ code) and original URL (0 extra AI calls)
-    calls_before = len(provider.calls)
-    resp_rev = client.post(f"/api/puzzles/{puzzle_id}/reveal", {"blind_mode": "0"})
-    assert resp_rev.status_code == 200
-    html_rev = resp_rev.content.decode("utf-8")
+    # First Hint tap -> 1 lazy AI call (low); second Hint tap -> 0 extra AI calls!
+    resp_h1 = client.post(f"/api/puzzles/{puzzle_id}/hint", {"hint_index": "1"})
+    assert resp_h1.status_code == 200
+    assert len(provider.calls) == 2
+    assert provider.calls[-1][0] is HintsSchema
+    assert provider.calls[-1][2] == "low"
+    assert "Hint 1 of 2" in resp_h1.content.decode("utf-8")
+
+    resp_h2 = client.post(f"/api/puzzles/{puzzle_id}/hint", {"hint_index": "2"})
+    assert resp_h2.status_code == 200
+    assert len(provider.calls) == 2  # Cached! 0 AI calls!
+    assert "Hint 2 of 2" in resp_h2.content.decode("utf-8")
+
+    # First Reveal -> 1 lazy AI call (low); second Reveal -> 0 extra AI calls!
+    resp_rev1 = client.post(f"/api/puzzles/{puzzle_id}/reveal", {"blind_mode": "0"})
+    assert resp_rev1.status_code == 200
+    assert len(provider.calls) == 3
+    assert provider.calls[-1][0] is TakeawaySchema
+    assert provider.calls[-1][2] == "low"
+    html_rev = resp_rev1.content.decode("utf-8")
     assert "Solution Idea" in html_rev
     assert "Completed C++" not in html_rev
     assert "Define dp[i] as the best score" in html_rev
     assert "https://codeforces.com/problemset/problem/" in html_rev
-    assert len(provider.calls) == calls_before
+
+    # Repeat visitor Reveal serves from DB with 0 AI calls
+    override_fake_provider(_ExplodingProvider())
+    resp_rev2 = client.post(f"/api/puzzles/{puzzle_id}/reveal", {"blind_mode": "0"})
+    assert resp_rev2.status_code == 200
+    assert "Define dp[i] as the best score" in resp_rev2.content.decode("utf-8")
 
 
 def test_blind_mode_hides_platform_and_rating_until_resolution(
@@ -119,8 +189,6 @@ def test_blind_mode_hides_platform_and_rating_until_resolution(
     assert "CF 1750" not in html
     assert "1750" not in html  # Must not leak raw/normalized rating even in data-* attributes!
 
-    import re
-
     puzzle_id = re.search(r'data-puzzle-id="([a-z0-9]{8})"', html).group(1)
     rev = client.post(f"/api/puzzles/{puzzle_id}/reveal", {"blind_mode": "1"})
     assert rev.status_code == 200
@@ -131,11 +199,9 @@ def test_shared_puzzle_renders_clean_turn_1_with_client_restore_hook(
     client, db, make_source_problem, override_fake_provider
 ):
     make_source_problem(external_id="cf:1200S", raw_difficulty=1200, normalized_difficulty=1200)
-    override_fake_provider(FakeLLMProvider())
+    override_fake_provider(_ExplodingProvider())
 
     next_resp = client.post("/api/puzzles/next", {"mode": "practice", "band": "all"})
-    import re
-
     puzzle_id = re.search(r'data-puzzle-id="([a-z0-9]{8})"', next_resp.content.decode()).group(1)
 
     shared = client.get(f"/p/{puzzle_id}")
@@ -157,7 +223,7 @@ def test_empty_pool_and_atcoder_topic_return_clear_empty_state(
         normalized_difficulty=1120,
         topics=[],
     )
-    override_fake_provider(FakeLLMProvider())
+    override_fake_provider(_ExplodingProvider())
 
     resp = client.post(
         "/api/puzzles/next",
@@ -169,14 +235,11 @@ def test_empty_pool_and_atcoder_topic_return_clear_empty_state(
     assert "automatically" in html.lower() or "tagged" in html.lower()
 
 
-def test_attempt_ai_error_preserves_user_draft_in_response(
+def test_attempt_hint_and_reveal_ai_errors_handle_gracefully_and_preserve_draft(
     client, db, make_source_problem, override_fake_provider
 ):
     make_source_problem(external_id="cf:1300E", raw_difficulty=1300, normalized_difficulty=1300)
-    override_fake_provider(FakeLLMProvider())
     next_resp = client.post("/api/puzzles/next", {"mode": "practice", "band": "all"})
-    import re
-
     puzzle_id = re.search(r'data-puzzle-id="([a-z0-9]{8})"', next_resp.content.decode()).group(1)
 
     class _FailingProvider:
@@ -194,6 +257,50 @@ def test_attempt_ai_error_preserves_user_draft_in_response(
     assert draft in html
     assert "retry" in html.lower() or "busy" in html.lower() or "failed" in html.lower()
 
+    # Uncached Hint error renders warning banner (not a .hint-card)
+    hint_err = client.post(f"/api/puzzles/{puzzle_id}/hint", {"hint_index": "1"})
+    assert hint_err.status_code == 200
+    hint_html = hint_err.content.decode("utf-8")
+    assert "Could not load hint" in hint_html
+    assert "hint-card" not in hint_html
+
+    # Uncached Reveal error renders warning banner (not a resolution card)
+    rev_err = client.post(f"/api/puzzles/{puzzle_id}/reveal", {"blind_mode": "0"})
+    assert rev_err.status_code == 200
+    rev_html = rev_err.content.decode("utf-8")
+    assert "Could not reveal solution" in rev_html
+    assert 'data-resolution-card="1"' not in rev_html
+
+
+def test_cached_hint_and_reveal_bypass_daily_budget_and_rate_limit(
+    client, db, settings, make_source_problem, override_fake_provider
+):
+    make_source_problem(external_id="cf:1350C", raw_difficulty=1350, normalized_difficulty=1350)
+    override_fake_provider(FakeLLMProvider())
+    next_resp = client.post("/api/puzzles/next", {"mode": "practice", "band": "all"})
+    puzzle_id = re.search(r'data-puzzle-id="([a-z0-9]{8})"', next_resp.content.decode()).group(1)
+
+    # Uncached Hint & Reveal return HTTP 429 when daily AI budget is 0
+    settings.DAILY_AI_BUDGET = 0
+    assert client.post(f"/api/puzzles/{puzzle_id}/hint", {"hint_index": "1"}).status_code == 429
+    assert client.post(f"/api/puzzles/{puzzle_id}/reveal", {"blind_mode": "0"}).status_code == 429
+
+    # Restore budget and warm hint & takeaway caches
+    settings.DAILY_AI_BUDGET = 100
+    assert client.post(f"/api/puzzles/{puzzle_id}/hint", {"hint_index": "1"}).status_code == 200
+    assert client.post(f"/api/puzzles/{puzzle_id}/reveal", {"blind_mode": "0"}).status_code == 200
+
+    # Exhaust daily budget and swap in exploding provider -> cached hint & reveal STILL work!
+    settings.DAILY_AI_BUDGET = 0
+    override_fake_provider(_ExplodingProvider())
+    h2 = client.post(f"/api/puzzles/{puzzle_id}/hint", {"hint_index": "2"})
+    assert h2.status_code == 200
+    assert "Hint 2 of 2" in h2.content.decode("utf-8")
+
+    rev2 = client.post(f"/api/puzzles/{puzzle_id}/reveal", {"blind_mode": "0"})
+    assert rev2.status_code == 200
+    assert "Solution Idea" in rev2.content.decode("utf-8")
+
 
 def test_pack_builder_requires_passphrase_and_published_pack_is_public(
     client, db, settings, make_source_problem, override_fake_provider
@@ -201,7 +308,7 @@ def test_pack_builder_requires_passphrase_and_published_pack_is_public(
     settings.PACK_ADMIN_PASSPHRASE = "officers-only"
     for i in range(4):
         make_source_problem(external_id=f"cf:140{i}A", raw_difficulty=1400, normalized_difficulty=1400)
-    override_fake_provider(FakeLLMProvider())
+    override_fake_provider(_ExplodingProvider())
 
     # Without passphrase -> 403
     denied = client.post(
@@ -210,7 +317,7 @@ def test_pack_builder_requires_passphrase_and_published_pack_is_public(
     )
     assert denied.status_code == 403
 
-    # With passphrase -> 200 preview with Swap buttons
+    # With passphrase -> 200 preview with Swap buttons (0 AI calls!)
     ok_preview = client.post(
         "/api/packs/preview",
         {"band": "all", "platform": "both", "count": "2", "title": "Club Night"},
@@ -219,8 +326,6 @@ def test_pack_builder_requires_passphrase_and_published_pack_is_public(
     assert ok_preview.status_code == 200
     preview_html = ok_preview.content.decode("utf-8")
     assert "Swap" in preview_html
-
-    import re
 
     pub_form_html = preview_html.split('id="pack-publish-form"', 1)[1]
     ids = re.findall(r'name="puzzle_ids"\s+value="([a-z0-9]{8})"', pub_form_html)
@@ -239,7 +344,7 @@ def test_pack_builder_requires_passphrase_and_published_pack_is_public(
     assert pack_match is not None
     pack_code = pack_match.group(1)
 
-    # Public Pack Runner opens with zero passphrase and supports local state restore!
+    # Public Pack Runner opens with zero passphrase and zero AI calls!
     runner = client.get(f"/pack/{pack_code}")
     assert runner.status_code == 200
     runner_html = runner.content.decode("utf-8")
@@ -269,8 +374,6 @@ def test_attempt_endpoint_nat_40_students_pass_while_single_client_gets_429(
     make_source_problem(external_id="cf:1550N", raw_difficulty=1550, normalized_difficulty=1550)
     override_fake_provider(FakeLLMProvider())
     next_resp = client.post("/api/puzzles/next", {"mode": "practice", "band": "all"})
-    import re
-
     puzzle_id = re.search(r'data-puzzle-id="([a-z0-9]{8})"', next_resp.content.decode()).group(1)
 
     # 40 distinct school Wi-Fi students behind one NAT IP each succeed
@@ -311,7 +414,7 @@ def test_failed_pack_swap_preserves_existing_preview_and_publish_form(
     # Only 2 eligible problems exist -> preview(2) uses both, so Swap has no spare problem!
     make_source_problem(external_id="cf:1410A", raw_difficulty=1400, normalized_difficulty=1400)
     make_source_problem(external_id="cf:1410B", raw_difficulty=1400, normalized_difficulty=1400)
-    override_fake_provider(FakeLLMProvider())
+    override_fake_provider(_ExplodingProvider())
 
     preview = client.post(
         "/api/packs/preview",
@@ -319,7 +422,6 @@ def test_failed_pack_swap_preserves_existing_preview_and_publish_form(
         HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert preview.status_code == 200
-    import re
 
     pub_html = preview.content.decode("utf-8").split('id="pack-publish-form"', 1)[1]
     ids = re.findall(r'name="puzzle_ids"\s+value="([a-z0-9]{8})"', pub_html)
@@ -345,9 +447,7 @@ def test_failed_pack_swap_preserves_existing_preview_and_publish_form(
         assert f'value="{pid}"' in html
 
 
-def test_frontend_js_pins_htmx_parameters_before_swap_hint_sync_and_clamped_elo():
-    from pathlib import Path
-
+def test_frontend_js_pins_htmx_parameters_before_swap_hint_sync_clamped_elo_and_no_prefetch():
     js = (
         Path(__file__).resolve().parent.parent
         / "trainer"
@@ -360,7 +460,8 @@ def test_frontend_js_pins_htmx_parameters_before_swap_hint_sync_and_clamped_elo(
     assert "htmx:beforeSwap" in js
     assert "const prev = state.rating;" in js
     assert "data-turn-attempt" in js
-    assert "filter-topic" in js
+    assert "/api/puzzles/prefetch" not in js
+    assert "triggerPostEngagementPrefetch" not in js
 
 
 def test_pwa_manifest_and_service_worker_served_with_correct_content_types(client):

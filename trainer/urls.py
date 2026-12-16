@@ -12,7 +12,6 @@ urlpatterns = [
     path("sw.js", views.service_worker_view, name="pwa_sw"),
     # HTMX / JSON API endpoints
     path("api/puzzles/next", views.api_next_puzzle, name="api_next_puzzle"),
-    path("api/puzzles/prefetch", views.api_prefetch_puzzle, name="api_prefetch_puzzle"),
     path("api/puzzles/<str:puzzle_id>/attempt", views.api_submit_attempt, name="api_submit_attempt"),
     path("api/puzzles/<str:puzzle_id>/hint", views.api_get_hint, name="api_get_hint"),
     path("api/puzzles/<str:puzzle_id>/reveal", views.api_reveal_puzzle, name="api_reveal_puzzle"),
