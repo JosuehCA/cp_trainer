@@ -14,6 +14,7 @@ from trainer.models import DailyAIUsage, Pack, PackPuzzle, Puzzle, PuzzleReport,
 from trainer.problem_bank import (
     NoEligibleProblemError,
     ProblemFilter,
+    cf_to_atcoder_difficulty,
     draw_random_source_problem,
     import_topics_map,
     is_text_only_problem,
@@ -43,6 +44,18 @@ def test_normalize_atcoder_difficulty_maps_beginner_abc_into_warmup():
     assert normalize_atcoder_difficulty(1600) >= 1800
 
 
+def test_cf_to_atcoder_difficulty_inverts_normalization():
+    assert cf_to_atcoder_difficulty(800) == 0
+    assert cf_to_atcoder_difficulty(1050) == 400
+    assert cf_to_atcoder_difficulty(1333) == 800
+    assert cf_to_atcoder_difficulty(1617) == 1200
+    assert cf_to_atcoder_difficulty(1900) == 1600
+    assert cf_to_atcoder_difficulty(2200) == 1900
+    for raw in (0, 200, 400, 600, 800, 1200, 1600, 2000):
+        cf = normalize_atcoder_difficulty(raw)
+        assert abs(cf_to_atcoder_difficulty(cf) - raw) <= 1
+
+
 def test_is_text_only_problem_rejects_images_and_interactive():
     assert is_text_only_problem("There are N cakes on a table.", ["dp"]) is True
     assert is_text_only_problem("See figure <img src='a.png'>", ["dp"]) is False
@@ -61,11 +74,18 @@ def test_draw_random_source_problem_respects_all_bands_custom_atcoder_raw_and_ex
         normalized_difficulty=1400,
         topics=["dp"],
     )
+    ac_beginner = make_source_problem(
+        external_id="ac:abc300_a",
+        platform=SourceProblem.Platform.ATCODER,
+        raw_difficulty=-200,
+        normalized_difficulty=800,
+        topics=[],
+    )
     ac_untagged = make_source_problem(
         external_id="ac:abc300_c",
         platform=SourceProblem.Platform.ATCODER,
         raw_difficulty=600,
-        normalized_difficulty=1200,
+        normalized_difficulty=normalize_atcoder_difficulty(600),
         topics=[],
     )
     flagged_source = make_source_problem(
@@ -97,20 +117,31 @@ def test_draw_random_source_problem_respects_all_bands_custom_atcoder_raw_and_ex
             ProblemFilter(platform="both", band="all"),
             rng=rng,
         ).id
-        for _ in range(25)
+        for _ in range(40)
     }
-    assert drawn_ids == {cf_dp.id, ac_untagged.id}
+    assert drawn_ids == {cf_dp.id, ac_beginner.id, ac_untagged.id}
 
-    # platform="atcoder" + band="custom" filters on raw_difficulty=600 (not normalized 1200)
-    picked_ac = draw_random_source_problem(
-        ProblemFilter(platform="atcoder", band="custom", min_rating=500, max_rating=700),
+    # platform="atcoder" + band="custom" accepts CF-scale min/max and converts internally to AtCoder raw_difficulty
+    picked_ac_mid = draw_random_source_problem(
+        ProblemFilter(platform="atcoder", band="custom", min_rating=1150, max_rating=1250),
         rng=rng,
     )
-    assert picked_ac.id == ac_untagged.id
+    assert picked_ac_mid.id == ac_untagged.id
+
+    # CF min=800 includes negative raw_difficulty beginner AtCoder problems
+    picked_ac_beg = draw_random_source_problem(
+        ProblemFilter(platform="atcoder", band="custom", min_rating=800, max_rating=950),
+        rng=rng,
+    )
+    assert picked_ac_beg.id == ac_beginner.id
 
     # exclude_source_ids excludes already-seen problems
     picked_only_cf = draw_random_source_problem(
-        ProblemFilter(platform="both", band="all", exclude_source_ids={ac_untagged.id}),
+        ProblemFilter(
+            platform="both",
+            band="all",
+            exclude_source_ids={ac_beginner.id, ac_untagged.id},
+        ),
         rng=rng,
     )
     assert picked_only_cf.id == cf_dp.id
@@ -121,7 +152,7 @@ def test_draw_random_source_problem_respects_all_bands_custom_atcoder_raw_and_ex
             ProblemFilter(
                 platform="both",
                 band="all",
-                exclude_source_ids={cf_dp.id, ac_untagged.id},
+                exclude_source_ids={cf_dp.id, ac_beginner.id, ac_untagged.id},
             ),
             rng=rng,
         )

@@ -17,27 +17,53 @@ _ATCODER_SECTION_RE = re.compile(
     r"(?:^|\n)(Problem Statement|Constraints|Input|Output|Examples|Sample Input(?:\s*\d+)?)\s*\n",
     re.IGNORECASE,
 )
-_BARE_ATCODER_LATEX_REPLACEMENTS: tuple[tuple[str, str], ...] = (
-    ("\\leq", "≤"),
-    ("\\le ", "≤ "),
-    ("\\geq", "≥"),
-    ("\\ge ", "≥ "),
-    ("\\neq", "≠"),
-    ("\\ne ", "≠ "),
-    ("\\times", "×"),
-    ("\\cdot", "·"),
-    ("\\ldots", "…"),
-    ("\\dots", "…"),
-    ("\\lfloor", "⌊"),
-    ("\\rfloor", "⌋"),
-    ("\\lceil", "⌈"),
-    ("\\rceil", "⌉"),
-    ("\\rightarrow", "→"),
-    ("\\to ", "→ "),
-    ("\\bmod", "mod"),
-    ("\\,", " "),
-    ("\\;", " "),
+_BARE_LATEX_SYMBOL_REGEXES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\\\{\{([^{}]*)\}\\\}"), r"{\1}"),
+    (re.compile(r"\\\{"), "{"),
+    (re.compile(r"\\\}"), "}"),
+    (re.compile(r"\^\{\\circ\}|\\circ(?![A-Za-z])"), "°"),
+    (re.compile(r"\\leq(?![A-Za-z])|\\le(?![A-Za-z])"), "≤"),
+    (re.compile(r"\\geq(?![A-Za-z])|\\ge(?![A-Za-z])"), "≥"),
+    (re.compile(r"\\neq(?![A-Za-z])|\\ne(?![A-Za-z])"), "≠"),
+    (re.compile(r"\\lt(?![A-Za-z])"), "<"),
+    (re.compile(r"\\gt(?![A-Za-z])"), ">"),
+    (re.compile(r"\\times(?![A-Za-z])"), "×"),
+    (re.compile(r"\\cdot(?![A-Za-z])"), "·"),
+    (re.compile(r"\\cdots(?![A-Za-z])"), "⋯"),
+    (re.compile(r"\\ldots(?![A-Za-z])|\\dots(?![A-Za-z])"), "…"),
+    (re.compile(r"\\vdots(?![A-Za-z])"), "⋮"),
+    (re.compile(r"\\lfloor(?![A-Za-z])"), "⌊"),
+    (re.compile(r"\\rfloor(?![A-Za-z])"), "⌋"),
+    (re.compile(r"\\lceil(?![A-Za-z])"), "⌈"),
+    (re.compile(r"\\rceil(?![A-Za-z])"), "⌉"),
+    (re.compile(r"\\rightarrow(?![A-Za-z])|\\to(?![A-Za-z])"), "→"),
+    (re.compile(r"\\leftarrow(?![A-Za-z])"), "←"),
+    (re.compile(r"\\notin(?![A-Za-z])"), "∉"),
+    (re.compile(r"\\in(?![A-Za-z])"), "∈"),
+    (re.compile(r"\\oplus(?![A-Za-z])"), "⊕"),
+    (re.compile(r"\\sum(?![A-Za-z])"), "∑"),
+    (re.compile(r"\\prod(?![A-Za-z])"), "∏"),
+    (re.compile(r"\\(gcd|max|min|log)(?![A-Za-z])"), r"\1"),
+    (re.compile(r"\\(?:bmod|mod)(?![A-Za-z])"), "mod"),
+    (re.compile(r"\\[,;]"), " "),
+    (re.compile(r"\\!"), ""),
 )
+_BARE_LATEX_COLOR_WRAPPED_RE = re.compile(r"\\color\{[^{}]+\}\{([^{}]*)\}")
+_BARE_LATEX_BF_COLOR_RE = re.compile(r"\{\\bf\s*\\color\{[^{}]+\}\s*([^{}]+)\}")
+_BARE_LATEX_COLOR_BARE_RE = re.compile(r"\\color\{[^{}]+\}\s*")
+_BARE_LATEX_RM_RE = re.compile(r"\{\\rm\s+([^{}]+)\}")
+_BARE_LATEX_TEXT_CMD_RE = re.compile(
+    r"\\(?:text|mathrm|operatorname|mathbf|mathit|texttt|textbf|underline|bf)\{([^{}]*)\}"
+)
+_BARE_LATEX_TEXTBF_BARE_RE = re.compile(r"\\textbf\s+([^\s,\])\}]+)")
+_BARE_LATEX_FRAC_BRACED_RE = re.compile(r"\\frac\{([^{}]+)\}\{([^{}]+)\}")
+_BARE_LATEX_FRAC_BARE_RE = re.compile(r"\\frac\s+([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)")
+_BARE_LATEX_PMOD_RE = re.compile(r"\\pmod\{([^{}]+)\}")
+_BARE_LATEX_XRIGHTARROW_RE = re.compile(r"\\xrightarrow(?:\[[^\[\]]*\])?\{([^{}]*)\}")
+_BARE_LATEX_XRIGHTARROW_BARE_RE = re.compile(r"\\xrightarrow(?![A-Za-z])")
+_BARE_LATEX_HSPACE_RE = re.compile(r"\\hspace\{[^{}]*\}")
+_BARE_LATEX_SIZING_RE = re.compile(r"\\(?:left|right|Bigg|bigg|Big|big)(?=[(\[\]|⌈⌉⌊⌋{}⟨⟩.\s])")
+_SIMPLE_FRAC_TOKEN_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _PICTURE_NOTE_LINE_RE = re.compile(
     r"^\s*(?:(?:the\s+)?picture\s+(?:for|from)|here\s+is\s+the\s+picture|and\s+here\s+is\s+the\s+picture|"
     r"see\s+the\s+(?:picture|figure|image)|illustration\s+for)\b.*$",
@@ -68,14 +94,47 @@ def is_picture_only_note(text: str) -> bool:
     return len(remaining) == 0
 
 
-def _clean_bare_atcoder_latex(text: str) -> str:
-    """Convert bare AtCoder LaTeX macros (without $$$ delimiters) into clean readable Unicode."""
-    if "$$$" in text or "\\(" in text:
+def _format_frac_match(match: re.Match[str]) -> str:
+    num = match.group(1).strip()
+    den = match.group(2).strip()
+    if _SIMPLE_FRAC_TOKEN_RE.match(num) and _SIMPLE_FRAC_TOKEN_RE.match(den):
+        return f"{num}/{den}"
+    return f"({num})/({den})"
+
+
+def _format_xrightarrow_match(match: re.Match[str]) -> str:
+    label = match.group(1).replace("~", " ").strip()
+    return f"→({label})→" if label else "→"
+
+
+def _clean_bare_latex(text: str) -> str:
+    """Convert bare LaTeX macros (without KaTeX delimiters) into clean readable Unicode/text."""
+    if not text or any(delim in text for delim in ("$$$", "$$", "\\(", "\\[")):
         return text
-    cleaned = re.sub(r"\{\\rm\s+([^{}]+)\}", r"\1", text)
-    cleaned = re.sub(r"\\(?:text|mathrm|operatorname|mathbf|mathit|texttt)\{([^{}]*)\}", r"\1", cleaned)
-    for src, dst in _BARE_ATCODER_LATEX_REPLACEMENTS:
-        cleaned = cleaned.replace(src, dst)
+
+    cleaned = text
+    # Iteratively unwrap nested style/color/text macros (e.g. \mathbf{\color{blue}{2}})
+    for _ in range(3):
+        prev = cleaned
+        cleaned = _BARE_LATEX_BF_COLOR_RE.sub(r"\1", cleaned)
+        cleaned = _BARE_LATEX_COLOR_WRAPPED_RE.sub(r"\1", cleaned)
+        cleaned = _BARE_LATEX_COLOR_BARE_RE.sub("", cleaned)
+        cleaned = _BARE_LATEX_RM_RE.sub(r"\1", cleaned)
+        cleaned = _BARE_LATEX_TEXT_CMD_RE.sub(r"\1", cleaned)
+        cleaned = _BARE_LATEX_TEXTBF_BARE_RE.sub(r"\1", cleaned)
+        if cleaned == prev:
+            break
+
+    cleaned = _BARE_LATEX_FRAC_BRACED_RE.sub(_format_frac_match, cleaned)
+    cleaned = _BARE_LATEX_FRAC_BARE_RE.sub(r"\1/\2", cleaned)
+    cleaned = _BARE_LATEX_PMOD_RE.sub(r" (mod \1)", cleaned)
+    cleaned = _BARE_LATEX_XRIGHTARROW_RE.sub(_format_xrightarrow_match, cleaned)
+    cleaned = _BARE_LATEX_XRIGHTARROW_BARE_RE.sub("→", cleaned)
+    cleaned = _BARE_LATEX_HSPACE_RE.sub(" ", cleaned)
+    cleaned = _BARE_LATEX_SIZING_RE.sub("", cleaned)
+
+    for pattern, replacement in _BARE_LATEX_SYMBOL_REGEXES:
+        cleaned = pattern.sub(replacement, cleaned)
     return cleaned
 
 
@@ -215,10 +274,9 @@ def format_source_problem(source: SourceProblem) -> FormattedProblemContent:
 
     if source.platform == SourceProblem.Platform.ATCODER:
         stmt_raw, ac_cons, ac_in, ac_out = _split_atcoder_sections(source.statement)
-        stmt_raw = _clean_bare_atcoder_latex(stmt_raw)
-        constraints_raw = _clean_bare_atcoder_latex(ac_cons or remaining_constraints)
-        input_raw = _clean_bare_atcoder_latex(ac_in)
-        output_raw = _clean_bare_atcoder_latex(ac_out)
+        constraints_raw = ac_cons or remaining_constraints
+        input_raw = ac_in
+        output_raw = ac_out
     else:
         stmt_raw = (source.statement or "").strip()
         parts = _OUTPUT_FORMAT_SPLIT_RE.split(remaining_constraints, maxsplit=1)
@@ -232,7 +290,12 @@ def format_source_problem(source: SourceProblem) -> FormattedProblemContent:
             else:
                 input_raw = remaining_constraints
 
-    raw_note = (source.sample_note or "").strip()
+    stmt_raw = _clean_bare_latex(stmt_raw)
+    constraints_raw = _clean_bare_latex(constraints_raw)
+    input_raw = _clean_bare_latex(input_raw)
+    output_raw = _clean_bare_latex(output_raw)
+
+    raw_note = _clean_bare_latex((source.sample_note or "").strip())
     sample_note_html = mark_safe("") if is_picture_only_note(raw_note) else render_prose_html(raw_note)
 
     return FormattedProblemContent(

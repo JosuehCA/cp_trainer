@@ -462,6 +462,12 @@ def test_frontend_js_pins_htmx_parameters_before_swap_hint_sync_clamped_elo_and_
     assert "data-turn-attempt" in js
     assert "/api/puzzles/prefetch" not in js
     assert "triggerPostEngagementPrefetch" not in js
+    # Share button must fall back cleanly off HTTPS (no silent failure)
+    assert "legacyCopy" in js
+    assert "AbortError" in js
+    assert "window.prompt" in js
+    # Custom difficulty labels stay on CF scale for all platforms including AtCoder
+    assert "AtCoder scale" not in js
 
 
 def test_pwa_manifest_and_service_worker_served_with_correct_content_types(client):
