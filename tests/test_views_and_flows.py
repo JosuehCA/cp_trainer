@@ -1023,3 +1023,29 @@ def test_pwa_manifest_and_service_worker_served_with_correct_content_types(clien
     sw = client.get("/sw.js")
     assert sw.status_code == 200
     assert "javascript" in sw["Content-Type"]
+
+
+def test_top_nav_css_prevents_brand_logo_brackets_from_wrapping_on_mobile():
+    css = (
+        Path(__file__).resolve().parent.parent
+        / "trainer"
+        / "static"
+        / "trainer"
+        / "css"
+        / "app.css"
+    ).read_text(encoding="utf-8")
+
+    def _rule_body(selector: str) -> str:
+        match = re.search(rf"{re.escape(selector)}\s*\{{([^}}]*)\}}", css)
+        assert match is not None, f"Missing CSS rule for {selector}"
+        return match.group(1)
+
+    nav_inner = _rule_body(".top-nav-inner")
+    brand = _rule_body(".brand")
+    brand_mark = _rule_body(".brand-mark")
+
+    assert "flex-wrap: wrap" in nav_inner
+    assert "flex-shrink: 0" in brand
+    assert "white-space: nowrap" in brand
+    assert "flex-shrink: 0" in brand_mark
+    assert "white-space: nowrap" in brand_mark

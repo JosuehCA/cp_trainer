@@ -65,6 +65,7 @@ code {
   margin: 0 auto;
   padding: 0.65rem 0.9rem;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
@@ -74,6 +75,8 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
+  flex-shrink: 0;
+  white-space: nowrap;
   color: var(--text);
   font-weight: 700;
   font-size: 1rem;
@@ -87,6 +90,8 @@ code {
 .brand-mark {
   display: inline-grid;
   place-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 0.12rem 0.4rem;
   border-radius: 7px;
   background: rgba(56, 189, 248, 0.16);
