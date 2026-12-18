@@ -37,7 +37,7 @@ STARTER_DATA_PATH = Path(__file__).resolve().parent / "data" / "starter_problems
 class NoEligibleProblemError(Exception):
     def __init__(
         self,
-        reason: Literal["empty_atcoder_topic", "exhausted", "no_match"],
+        reason: Literal["empty_atcoder_topic", "exhausted", "no_match", "insufficient"],
         message: str,
     ) -> None:
         super().__init__(message)
@@ -161,6 +161,77 @@ def _pick_from_qs(
     return rng.choice(unseen_ids), True
 
 
+def _apply_practice_band_filter(
+    qs: QuerySet[SourceProblem], filters: ProblemFilter
+) -> QuerySet[SourceProblem]:
+    if filters.band in DIFFICULTY_BANDS:
+        low, high = DIFFICULTY_BANDS[filters.band]
+        return qs.filter(
+            normalized_difficulty__gte=low,
+            normalized_difficulty__lte=high,
+        )
+    if filters.band == "custom":
+        if filters.platform == "atcoder":
+            if filters.min_rating is not None:
+                if filters.min_rating > 800:
+                    qs = qs.filter(
+                        raw_difficulty__gte=cf_to_atcoder_difficulty(filters.min_rating)
+                    )
+                else:
+                    # CF <= 800 includes beginner AtCoder problems with raw_difficulty <= 0
+                    qs = qs.filter(raw_difficulty__isnull=False)
+            if filters.max_rating is not None:
+                qs = qs.filter(
+                    raw_difficulty__lte=cf_to_atcoder_difficulty(filters.max_rating)
+                )
+        else:
+            if filters.min_rating is not None:
+                qs = qs.filter(normalized_difficulty__gte=filters.min_rating)
+            if filters.max_rating is not None:
+                qs = qs.filter(normalized_difficulty__lte=filters.max_rating)
+    return qs
+
+
+def _eligible_practice_ids(
+    filters: ProblemFilter,
+    *,
+    prompt_version: str,
+) -> tuple[list[int], bool, str | None]:
+    """Return (unseen_matching_ids, had_any_match_before_exclusions, normalized_topic)."""
+    base_qs = _apply_platform_filter(_base_eligible_queryset(prompt_version), filters.platform)
+    filtered_qs = _apply_practice_band_filter(base_qs, filters)
+
+    topic = filters.topic.strip().lower() if filters.topic else None
+    if topic == "random":
+        topic = None
+
+    all_rows = list(filtered_qs.values_list("id", "topics"))
+    matching_ids = _filter_by_topic(all_rows, topic)
+    if not matching_ids:
+        return [], False, topic
+    unseen_ids = [pk for pk in matching_ids if pk not in filters.exclude_source_ids]
+    return unseen_ids, True, topic
+
+
+def _raise_empty_practice_error(
+    filters: ProblemFilter, *, had_match: bool, topic: str | None
+) -> None:
+    if had_match:
+        raise NoEligibleProblemError(
+            "exhausted",
+            "You've already seen every problem matching these filters! Try widening the range or resetting history.",
+        )
+    if filters.platform == "atcoder" and topic:
+        raise NoEligibleProblemError(
+            "empty_atcoder_topic",
+            f"No AtCoder problems are tagged '{topic}' yet. AtCoder topics populate automatically as puzzles are solved or revealed, or switch platform to Both/Codeforces.",
+        )
+    raise NoEligibleProblemError(
+        "no_match",
+        "No problems match those exact filters. Try a wider rating range or Random topic.",
+    )
+
+
 def draw_random_source_problem(
     filters: ProblemFilter,
     *,
@@ -168,9 +239,8 @@ def draw_random_source_problem(
     rng: random.Random | None = None,
 ) -> SourceProblem:
     chooser = rng or random.Random()
-    base_qs = _apply_platform_filter(_base_eligible_queryset(prompt_version), filters.platform)
-
     if filters.band == "rated":
+        base_qs = _apply_platform_filter(_base_eligible_queryset(prompt_version), filters.platform)
         rating = filters.player_rating if filters.player_rating is not None else DEFAULT_RATING
         windows = (
             (max(800, rating - RATED_WINDOW_PRIMARY), rating + RATED_WINDOW_PRIMARY),
@@ -204,60 +274,41 @@ def draw_random_source_problem(
             "No eligible problems are available yet. Run seed_starter or ingest.",
         )
 
-    filtered_qs = base_qs
-    if filters.band in DIFFICULTY_BANDS:
-        low, high = DIFFICULTY_BANDS[filters.band]
-        filtered_qs = filtered_qs.filter(
-            normalized_difficulty__gte=low,
-            normalized_difficulty__lte=high,
-        )
-    elif filters.band == "custom":
-        if filters.platform == "atcoder":
-            if filters.min_rating is not None:
-                if filters.min_rating > 800:
-                    filtered_qs = filtered_qs.filter(
-                        raw_difficulty__gte=cf_to_atcoder_difficulty(filters.min_rating)
-                    )
-                else:
-                    # CF <= 800 includes beginner AtCoder problems with raw_difficulty <= 0
-                    filtered_qs = filtered_qs.filter(raw_difficulty__isnull=False)
-            if filters.max_rating is not None:
-                filtered_qs = filtered_qs.filter(
-                    raw_difficulty__lte=cf_to_atcoder_difficulty(filters.max_rating)
-                )
-        else:
-            if filters.min_rating is not None:
-                filtered_qs = filtered_qs.filter(normalized_difficulty__gte=filters.min_rating)
-            if filters.max_rating is not None:
-                filtered_qs = filtered_qs.filter(normalized_difficulty__lte=filters.max_rating)
-
-    topic = filters.topic.strip().lower() if filters.topic else None
-    if topic == "random":
-        topic = None
-
-    picked_id, had_match = _pick_from_qs(
-        filtered_qs,
-        topic=topic,
-        exclude_source_ids=filters.exclude_source_ids,
-        rng=chooser,
+    unseen_ids, had_match, topic = _eligible_practice_ids(
+        filters, prompt_version=prompt_version
     )
-    if picked_id is not None:
-        return SourceProblem.objects.get(pk=picked_id)
+    if unseen_ids:
+        return SourceProblem.objects.get(pk=chooser.choice(unseen_ids))
 
-    if had_match:
-        raise NoEligibleProblemError(
-            "exhausted",
-            "You've already seen every problem matching these filters! Try widening the range or resetting history.",
-        )
-    if filters.platform == "atcoder" and topic:
-        raise NoEligibleProblemError(
-            "empty_atcoder_topic",
-            f"No AtCoder problems are tagged '{topic}' yet. AtCoder topics populate automatically as puzzles are solved or revealed, or switch platform to Both/Codeforces.",
-        )
-    raise NoEligibleProblemError(
-        "no_match",
-        "No problems match those exact filters. Try a wider rating range or Random topic.",
+    _raise_empty_practice_error(filters, had_match=had_match, topic=topic)
+    raise AssertionError("unreachable")
+
+
+def draw_random_source_problems(
+    filters: ProblemFilter,
+    count: int,
+    *,
+    prompt_version: str = CURRENT_PROMPT_VERSION,
+    rng: random.Random | None = None,
+) -> list[SourceProblem]:
+    if count < 1:
+        raise ValueError("count must be at least 1.")
+    chooser = rng or random.Random()
+    unseen_ids, had_match, topic = _eligible_practice_ids(
+        filters, prompt_version=prompt_version
     )
+    if not unseen_ids:
+        _raise_empty_practice_error(filters, had_match=had_match, topic=topic)
+    if len(unseen_ids) < count:
+        noun = "puzzle" if len(unseen_ids) == 1 else "puzzles"
+        raise NoEligibleProblemError(
+            "insufficient",
+            f"Only {len(unseen_ids)} matching {noun} available for these filters (need {count}). "
+            "Try widening the rating range, choosing more topics, or lowering the pack size.",
+        )
+    picked_ids = chooser.sample(unseen_ids, count)
+    by_id = SourceProblem.objects.in_bulk(picked_ids)
+    return [by_id[pk] for pk in picked_ids]
 
 
 def seed_starter_problems(data_path: Path = STARTER_DATA_PATH) -> int:

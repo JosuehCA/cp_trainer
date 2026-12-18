@@ -518,6 +518,70 @@ def test_pack_preview_and_swap_honor_filters_without_explicit_mode_param(
     assert swapped_ids[0] != ids[0]
 
 
+def test_pack_preview_failure_paths_report_clear_errors_without_creating_puzzles(
+    client, db, settings, make_source_problem, override_fake_provider
+):
+    from trainer.models import Puzzle
+
+    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    make_source_problem(external_id="cf:1300D1", raw_difficulty=1300, normalized_difficulty=1300, topics=["dp"])
+    make_source_problem(external_id="cf:1350D2", raw_difficulty=1350, normalized_difficulty=1350, topics=["dp"])
+    make_source_problem(
+        external_id="ac:abc310_a",
+        platform=SourceProblem.Platform.ATCODER,
+        raw_difficulty=500,
+        normalized_difficulty=1120,
+        topics=[],
+    )
+    override_fake_provider(_ExplodingProvider())
+
+    # 1. Fewer matching puzzles than requested (2 available, 4 requested)
+    short = client.post(
+        "/api/packs/preview",
+        {"platform": "codeforces", "band": "all", "topic": "dp", "count": "4", "title": "Short"},
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert short.status_code == 200
+    short_html = short.content.decode("utf-8")
+    assert "Could not build preview" in short_html
+    assert 'data-empty-reason="insufficient"' in short_html
+    assert "2" in short_html and "4" in short_html
+    assert "resetting history" not in short_html.lower()
+    assert Puzzle.objects.count() == 0
+
+    # 2. Zero matching puzzles
+    none_resp = client.post(
+        "/api/packs/preview",
+        {"platform": "codeforces", "band": "hard", "topic": "dp", "count": "2", "title": "Empty"},
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert none_resp.status_code == 200
+    none_html = none_resp.content.decode("utf-8")
+    assert "Could not build preview" in none_html
+    assert 'data-empty-reason="no_match"' in none_html
+
+    # 3. AtCoder untagged topic
+    ac_resp = client.post(
+        "/api/packs/preview",
+        {"platform": "atcoder", "band": "all", "topic": "dp", "count": "2", "title": "AC DP"},
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert ac_resp.status_code == 200
+    ac_html = ac_resp.content.decode("utf-8")
+    assert 'data-empty-reason="empty_atcoder_topic"' in ac_html
+
+    # 4. Invalid pack size (< 2 or > 8)
+    for bad_count in ("1", "9"):
+        bad = client.post(
+            "/api/packs/preview",
+            {"platform": "both", "band": "all", "count": bad_count, "title": "Bad Size"},
+            HTTP_X_PACK_PASSPHRASE="officers-only",
+        )
+        assert bad.status_code == 200
+        assert "Could not build preview" in bad.content.decode("utf-8")
+    assert Puzzle.objects.count() == 0
+
+
 def test_frontend_js_pins_htmx_parameters_before_swap_hint_sync_clamped_elo_and_no_prefetch():
     js = (
         Path(__file__).resolve().parent.parent

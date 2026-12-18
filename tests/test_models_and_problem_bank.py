@@ -167,6 +167,65 @@ def test_draw_random_source_problem_respects_all_bands_custom_atcoder_raw_and_ex
     assert exc_ac_topic.value.reason == "empty_atcoder_topic"
 
 
+def test_draw_random_source_problems_validates_pool_size_upfront(db, make_source_problem):
+    from trainer.problem_bank import draw_random_source_problems
+
+    p1 = make_source_problem(
+        external_id="cf:1200A",
+        platform=SourceProblem.Platform.CODEFORCES,
+        raw_difficulty=1200,
+        normalized_difficulty=1200,
+        topics=["dp"],
+    )
+    p2 = make_source_problem(
+        external_id="cf:1300A",
+        platform=SourceProblem.Platform.CODEFORCES,
+        raw_difficulty=1300,
+        normalized_difficulty=1300,
+        topics=["dp"],
+    )
+    make_source_problem(
+        external_id="ac:abc301_c",
+        platform=SourceProblem.Platform.ATCODER,
+        raw_difficulty=600,
+        normalized_difficulty=normalize_atcoder_difficulty(600),
+        topics=[],
+    )
+
+    rng = random.Random(11)
+    drawn = draw_random_source_problems(
+        ProblemFilter(platform="codeforces", band="all", topic="dp"),
+        count=2,
+        rng=rng,
+    )
+    assert {p.id for p in drawn} == {p1.id, p2.id}
+
+    with pytest.raises(NoEligibleProblemError) as exc_short:
+        draw_random_source_problems(
+            ProblemFilter(platform="codeforces", band="all", topic="dp"),
+            count=3,
+            rng=rng,
+        )
+    assert exc_short.value.reason == "insufficient"
+    assert "2" in str(exc_short.value) and "3" in str(exc_short.value)
+
+    with pytest.raises(NoEligibleProblemError) as exc_none:
+        draw_random_source_problems(
+            ProblemFilter(platform="codeforces", band="hard", topic="dp"),
+            count=2,
+            rng=rng,
+        )
+    assert exc_none.value.reason == "no_match"
+
+    with pytest.raises(NoEligibleProblemError) as exc_ac:
+        draw_random_source_problems(
+            ProblemFilter(platform="atcoder", band="all", topic="dp"),
+            count=2,
+            rng=rng,
+        )
+    assert exc_ac.value.reason == "empty_atcoder_topic"
+
+
 def test_draw_random_source_problem_rated_mode_targets_window_and_widens(db, make_source_problem):
     near = make_source_problem(external_id="cf:near", raw_difficulty=900, normalized_difficulty=900, topics=["greedy"])
     mid = make_source_problem(external_id="cf:mid", raw_difficulty=1100, normalized_difficulty=1100, topics=["dp"])

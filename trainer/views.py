@@ -624,11 +624,16 @@ def api_pack_preview(request: HttpRequest) -> HttpResponse:
             blind_mode=blind_mode,
         )
     except (ValueError, NoEligibleProblemError) as exc:
+        empty_reason = exc.reason if isinstance(exc, NoEligibleProblemError) else ""
         return _attach_client_cookie(
             render(
                 request,
                 "trainer/partials/error_banner.html",
-                {"error_title": "Could not build preview", "error_message": str(exc)},
+                {
+                    "error_title": "Could not build preview",
+                    "error_message": str(exc),
+                    "empty_reason": empty_reason,
+                },
             ),
             token,
             created,

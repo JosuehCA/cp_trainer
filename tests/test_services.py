@@ -342,3 +342,33 @@ def test_publish_pack_is_immutable_and_validates_count_2_to_8(db, make_source_pr
         publish_pack("Too Small", [preview[0].id])
     with pytest.raises(ValueError):
         preview_pack(ProblemFilter(platform="both", band="all"), count=9, blind_mode=False)
+
+
+def test_preview_pack_fails_upfront_without_creating_puzzles_when_pool_is_too_small(
+    db, make_source_problem
+):
+    from trainer.problem_bank import NoEligibleProblemError
+
+    make_source_problem(external_id="cf:1500P1", raw_difficulty=1500, normalized_difficulty=1500, topics=["dp"])
+    make_source_problem(external_id="cf:1500P2", raw_difficulty=1500, normalized_difficulty=1500, topics=["dp"])
+
+    with pytest.raises(NoEligibleProblemError) as exc_info:
+        preview_pack(
+            ProblemFilter(platform="codeforces", band="all", topic="dp"),
+            count=4,
+            blind_mode=False,
+        )
+    assert exc_info.value.reason == "insufficient"
+    assert "2" in str(exc_info.value) and "4" in str(exc_info.value)
+    assert "resetting history" not in str(exc_info.value).lower()
+    # Must fail before creating any Puzzle rows!
+    assert Puzzle.objects.count() == 0
+
+    with pytest.raises(NoEligibleProblemError) as exc_none:
+        preview_pack(
+            ProblemFilter(platform="codeforces", band="all", topic="trees"),
+            count=2,
+            blind_mode=False,
+        )
+    assert exc_none.value.reason == "no_match"
+    assert Puzzle.objects.count() == 0

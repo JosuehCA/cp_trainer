@@ -30,7 +30,13 @@ from trainer.models import (
     PuzzleReport,
     SourceProblem,
 )
-from trainer.problem_bank import ProblemFilter, draw_random_source_problem, normalize_topics
+from trainer.problem_bank import (
+    NoEligibleProblemError,
+    ProblemFilter,
+    draw_random_source_problem,
+    draw_random_source_problems,
+    normalize_topics,
+)
 from trainer.statement_formatter import format_source_problem
 
 
@@ -424,15 +430,22 @@ def preview_pack(
 ) -> list[PublicPuzzleDTO]:
     if not (MIN_PACK_SIZE <= count <= MAX_PACK_SIZE):
         raise ValueError(f"Pack count must be between {MIN_PACK_SIZE} and {MAX_PACK_SIZE}.")
-    # Packs are always practice (unrated) draws
+    # Packs are always practice (unrated) draws; validate pool size before creating Puzzle rows
     effective_band = "all" if filters.band == "rated" else filters.band
-    excluded = set(filters.exclude_source_ids)
+    effective_filter = replace(filters, band=effective_band)
+    sources = draw_random_source_problems(
+        effective_filter,
+        count,
+        prompt_version=CURRENT_PROMPT_VERSION,
+        rng=rng,
+    )
     results: list[PublicPuzzleDTO] = []
-    for _ in range(count):
-        step_filter = replace(filters, band=effective_band, exclude_source_ids=excluded)
-        dto, _ = draw_puzzle(step_filter, blind_mode=blind_mode, rng=rng)
-        results.append(dto)
-        excluded = excluded | {dto.source_problem_id}
+    for source in sources:
+        puzzle, _ = _get_or_create_puzzle_for_source(
+            source,
+            prompt_version=CURRENT_PROMPT_VERSION,
+        )
+        results.append(_to_public_dto(puzzle, blind_mode=blind_mode, is_rated=False))
     return results
 
 
@@ -452,7 +465,15 @@ def swap_pack_slot(
         band=effective_band,
         exclude_source_ids=set(filters.exclude_source_ids) | existing_source_ids,
     )
-    dto, _ = draw_puzzle(step_filter, blind_mode=blind_mode, rng=rng)
+    try:
+        dto, _ = draw_puzzle(step_filter, blind_mode=blind_mode, rng=rng)
+    except NoEligibleProblemError as exc:
+        if exc.reason == "exhausted":
+            raise NoEligibleProblemError(
+                "exhausted",
+                "No other matching puzzles are available to swap into this slot. Try widening your filters.",
+            ) from exc
+        raise
     return dto
 
 
