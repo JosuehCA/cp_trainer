@@ -606,6 +606,43 @@
     }
   }
 
+  function setupPackTopicPicker() {
+    const picker = document.getElementById("pack-topic-picker");
+    if (!picker) return;
+    const summaryEl = document.getElementById("pack-topics-summary");
+    const clearBtn = document.getElementById("pack-topics-clear");
+
+    function syncSummary() {
+      const checked = Array.from(picker.querySelectorAll('input[name="topics"]:checked')).map(
+        (el) => el.value
+      );
+      if (clearBtn) clearBtn.hidden = checked.length === 0;
+      if (!summaryEl) return;
+      if (checked.length === 0) {
+        summaryEl.textContent = "Random (all topics)";
+      } else if (checked.length <= 3) {
+        summaryEl.textContent = `${checked.length} selected: ${checked.join(", ")}`;
+      } else {
+        summaryEl.textContent = `${checked.length} selected: ${checked.slice(0, 2).join(", ")}, +${checked.length - 2} more`;
+      }
+    }
+
+    picker.addEventListener("change", syncSummary);
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        picker.querySelectorAll('input[name="topics"]:checked').forEach((el) => {
+          el.checked = false;
+        });
+        syncSummary();
+      });
+    }
+    const packForm = document.getElementById("pack-builder-form");
+    if (packForm) {
+      packForm.addEventListener("reset", () => queueMicrotask(syncSummary));
+    }
+    syncSummary();
+  }
+
   function setupDialogAndGlobalClicks() {
     const dialog = document.getElementById("history-dialog");
     const openBtn = document.getElementById("open-history-btn");
@@ -859,6 +896,7 @@
     syncHeaderStats();
     renderMath(document.body);
     setupFilterControls();
+    setupPackTopicPicker();
     setupDialogAndGlobalClicks();
     setupHtmxLifecycle();
     restoreSavedSharedPuzzleIfPresent();

@@ -226,6 +226,83 @@ def test_draw_random_source_problems_validates_pool_size_upfront(db, make_source
     assert exc_ac.value.reason == "empty_atcoder_topic"
 
 
+def test_multi_topic_or_filtering_and_failure_reasons(db, make_source_problem):
+    from trainer.problem_bank import draw_random_source_problems
+
+    p_dp = make_source_problem(
+        external_id="cf:1300DP",
+        platform=SourceProblem.Platform.CODEFORCES,
+        raw_difficulty=1300,
+        normalized_difficulty=1300,
+        topics=["dp"],
+    )
+    p_greedy = make_source_problem(
+        external_id="cf:1400GR",
+        platform=SourceProblem.Platform.CODEFORCES,
+        raw_difficulty=1400,
+        normalized_difficulty=1400,
+        topics=["greedy"],
+    )
+    p_both = make_source_problem(
+        external_id="cf:1450DG",
+        platform=SourceProblem.Platform.CODEFORCES,
+        raw_difficulty=1450,
+        normalized_difficulty=1450,
+        topics=["dp", "greedy"],
+    )
+    p_graphs = make_source_problem(
+        external_id="cf:1350GRAPH",
+        platform=SourceProblem.Platform.CODEFORCES,
+        raw_difficulty=1350,
+        normalized_difficulty=1350,
+        topics=["graphs"],
+    )
+    make_source_problem(
+        external_id="ac:abc330_c",
+        platform=SourceProblem.Platform.ATCODER,
+        raw_difficulty=600,
+        normalized_difficulty=normalize_atcoder_difficulty(600),
+        topics=[],
+    )
+
+    f = ProblemFilter(platform="codeforces", band="all", topics=(" DP ", "greedy", "dp", "random", ""))
+    assert f.effective_topics == ("dp", "greedy")
+
+    rng = random.Random(19)
+    drawn = draw_random_source_problems(f, count=3, rng=rng)
+    assert {p.id for p in drawn} == {p_dp.id, p_greedy.id, p_both.id}
+    assert p_graphs.id not in {p.id for p in drawn}
+
+    # Single-draw helper also honors multi-topic OR matching
+    seen_single = {draw_random_source_problem(f, rng=rng).id for _ in range(30)}
+    assert seen_single == {p_dp.id, p_greedy.id, p_both.id}
+
+    # Asking for 4 when union only has 3 -> insufficient
+    with pytest.raises(NoEligibleProblemError) as exc_short:
+        draw_random_source_problems(f, count=4, rng=rng)
+    assert exc_short.value.reason == "insufficient"
+    assert "3" in str(exc_short.value) and "4" in str(exc_short.value)
+
+    # Zero match across multiple topics -> no_match
+    with pytest.raises(NoEligibleProblemError) as exc_none:
+        draw_random_source_problems(
+            ProblemFilter(platform="codeforces", band="all", topics=("fft", "flows")),
+            count=2,
+            rng=rng,
+        )
+    assert exc_none.value.reason == "no_match"
+
+    # AtCoder untagged multi-topic -> empty_atcoder_topic mentioning both tags
+    with pytest.raises(NoEligibleProblemError) as exc_ac:
+        draw_random_source_problems(
+            ProblemFilter(platform="atcoder", band="all", topics=("dp", "greedy")),
+            count=2,
+            rng=rng,
+        )
+    assert exc_ac.value.reason == "empty_atcoder_topic"
+    assert "dp" in str(exc_ac.value) and "greedy" in str(exc_ac.value)
+
+
 def test_draw_random_source_problem_rated_mode_targets_window_and_widens(db, make_source_problem):
     near = make_source_problem(external_id="cf:near", raw_difficulty=900, normalized_difficulty=900, topics=["greedy"])
     mid = make_source_problem(external_id="cf:mid", raw_difficulty=1100, normalized_difficulty=1100, topics=["dp"])

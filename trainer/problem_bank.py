@@ -52,7 +52,24 @@ class ProblemFilter:
     min_rating: int | None = None
     max_rating: int | None = None
     topic: str | None = None
+    topics: tuple[str, ...] = ()
     exclude_source_ids: set[int] = field(default_factory=set)
+
+    @property
+    def effective_topics(self) -> tuple[str, ...]:
+        raw: list[str] = []
+        if self.topic:
+            raw.append(self.topic)
+        raw.extend(self.topics)
+        seen: set[str] = set()
+        out: list[str] = []
+        for item in raw:
+            normalized = " ".join(str(item).strip().lower().split())
+            if not normalized or normalized == "random" or normalized in seen:
+                continue
+            seen.add(normalized)
+            out.append(normalized)
+        return tuple(out)
 
 
 def normalize_atcoder_difficulty(raw_difficulty: int) -> int:
@@ -136,23 +153,25 @@ def _apply_platform_filter(
     return qs
 
 
-def _filter_by_topic(candidates: list[tuple[int, list[str]]], topic: str | None) -> list[int]:
-    if not topic:
+def _filter_by_topics(
+    candidates: list[tuple[int, list[str]]], topics: tuple[str, ...]
+) -> list[int]:
+    if not topics:
         return [pk for pk, _ in candidates]
-    normalized = " ".join(topic.strip().lower().split())
-    return [pk for pk, topics in candidates if normalized in (topics or [])]
+    wanted = set(topics)
+    return [pk for pk, prob_topics in candidates if wanted.intersection(prob_topics or ())]
 
 
 def _pick_from_qs(
     qs: QuerySet[SourceProblem],
     *,
-    topic: str | None,
+    topics: tuple[str, ...],
     exclude_source_ids: set[int],
     rng: random.Random,
 ) -> tuple[int | None, bool]:
     """Return (picked_id, had_matching_before_exclusions)."""
     all_rows = list(qs.values_list("id", "topics"))
-    matching_ids = _filter_by_topic(all_rows, topic)
+    matching_ids = _filter_by_topics(all_rows, topics)
     if not matching_ids:
         return None, False
     unseen_ids = [pk for pk in matching_ids if pk not in exclude_source_ids]
@@ -196,39 +215,44 @@ def _eligible_practice_ids(
     filters: ProblemFilter,
     *,
     prompt_version: str,
-) -> tuple[list[int], bool, str | None]:
-    """Return (unseen_matching_ids, had_any_match_before_exclusions, normalized_topic)."""
+) -> tuple[list[int], bool, tuple[str, ...]]:
+    """Return (unseen_matching_ids, had_any_match_before_exclusions, normalized_topics)."""
     base_qs = _apply_platform_filter(_base_eligible_queryset(prompt_version), filters.platform)
     filtered_qs = _apply_practice_band_filter(base_qs, filters)
-
-    topic = filters.topic.strip().lower() if filters.topic else None
-    if topic == "random":
-        topic = None
+    topics = filters.effective_topics
 
     all_rows = list(filtered_qs.values_list("id", "topics"))
-    matching_ids = _filter_by_topic(all_rows, topic)
+    matching_ids = _filter_by_topics(all_rows, topics)
     if not matching_ids:
-        return [], False, topic
+        return [], False, topics
     unseen_ids = [pk for pk in matching_ids if pk not in filters.exclude_source_ids]
-    return unseen_ids, True, topic
+    return unseen_ids, True, topics
 
 
 def _raise_empty_practice_error(
-    filters: ProblemFilter, *, had_match: bool, topic: str | None
+    filters: ProblemFilter, *, had_match: bool, topics: tuple[str, ...]
 ) -> None:
     if had_match:
         raise NoEligibleProblemError(
             "exhausted",
             "You've already seen every problem matching these filters! Try widening the range or resetting history.",
         )
-    if filters.platform == "atcoder" and topic:
-        raise NoEligibleProblemError(
-            "empty_atcoder_topic",
-            f"No AtCoder problems are tagged '{topic}' yet. AtCoder topics populate automatically as puzzles are solved or revealed, or switch platform to Both/Codeforces.",
-        )
+    if filters.platform == "atcoder" and topics:
+        if len(topics) == 1:
+            msg = (
+                f"No AtCoder problems are tagged '{topics[0]}' yet. AtCoder topics populate "
+                "automatically as puzzles are solved or revealed, or switch platform to Both/Codeforces."
+            )
+        else:
+            quoted = ", ".join(f"'{t}'" for t in topics)
+            msg = (
+                f"No AtCoder problems are tagged with any of {quoted} yet. AtCoder topics populate "
+                "automatically as puzzles are solved or revealed, or switch platform to Both/Codeforces."
+            )
+        raise NoEligibleProblemError("empty_atcoder_topic", msg)
     raise NoEligibleProblemError(
         "no_match",
-        "No problems match those exact filters. Try a wider rating range or Random topic.",
+        "No problems match those exact filters. Try a wider rating range or different topics.",
     )
 
 
@@ -257,7 +281,7 @@ def draw_random_source_problem(
                 )
             picked_id, had_match = _pick_from_qs(
                 window_qs,
-                topic=None,  # Rated mode always ignores topic filters
+                topics=(),  # Rated mode always ignores topic filters
                 exclude_source_ids=filters.exclude_source_ids,
                 rng=chooser,
             )
@@ -274,13 +298,13 @@ def draw_random_source_problem(
             "No eligible problems are available yet. Run seed_starter or ingest.",
         )
 
-    unseen_ids, had_match, topic = _eligible_practice_ids(
+    unseen_ids, had_match, topics = _eligible_practice_ids(
         filters, prompt_version=prompt_version
     )
     if unseen_ids:
         return SourceProblem.objects.get(pk=chooser.choice(unseen_ids))
 
-    _raise_empty_practice_error(filters, had_match=had_match, topic=topic)
+    _raise_empty_practice_error(filters, had_match=had_match, topics=topics)
     raise AssertionError("unreachable")
 
 
@@ -294,11 +318,11 @@ def draw_random_source_problems(
     if count < 1:
         raise ValueError("count must be at least 1.")
     chooser = rng or random.Random()
-    unseen_ids, had_match, topic = _eligible_practice_ids(
+    unseen_ids, had_match, topics = _eligible_practice_ids(
         filters, prompt_version=prompt_version
     )
     if not unseen_ids:
-        _raise_empty_practice_error(filters, had_match=had_match, topic=topic)
+        _raise_empty_practice_error(filters, had_match=had_match, topics=topics)
     if len(unseen_ids) < count:
         noun = "puzzle" if len(unseen_ids) == 1 else "puzzles"
         raise NoEligibleProblemError(

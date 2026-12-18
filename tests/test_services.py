@@ -372,3 +372,67 @@ def test_preview_pack_fails_upfront_without_creating_puzzles_when_pool_is_too_sm
         )
     assert exc_none.value.reason == "no_match"
     assert Puzzle.objects.count() == 0
+
+
+def test_pack_services_support_multi_topic_or_and_combined_filter_failures(
+    db, make_source_problem
+):
+    from trainer.problem_bank import NoEligibleProblemError
+
+    s_dp_in = make_source_problem(
+        external_id="cf:1300T1", raw_difficulty=1300, normalized_difficulty=1300, topics=["dp"]
+    )
+    s_gr_in = make_source_problem(
+        external_id="cf:1400T2", raw_difficulty=1400, normalized_difficulty=1400, topics=["greedy"]
+    )
+    s_dp_in2 = make_source_problem(
+        external_id="cf:1450T3", raw_difficulty=1450, normalized_difficulty=1450, topics=["dp"]
+    )
+    # Matches topics, outside rating range
+    make_source_problem(
+        external_id="cf:1900T4", raw_difficulty=1900, normalized_difficulty=1900, topics=["greedy"]
+    )
+    # Matches rating range, different topic
+    make_source_problem(
+        external_id="cf:1350T5", raw_difficulty=1350, normalized_difficulty=1350, topics=["graphs"]
+    )
+
+    combined = ProblemFilter(
+        platform="codeforces",
+        band="custom",
+        min_rating=1200,
+        max_rating=1500,
+        topics=("dp", "greedy"),
+    )
+
+    # Asking for 4 when only 3 satisfy BOTH rating range and OR topics -> insufficient, 0 Puzzles created
+    with pytest.raises(NoEligibleProblemError) as exc_short:
+        preview_pack(combined, count=4, blind_mode=False)
+    assert exc_short.value.reason == "insufficient"
+    assert "3" in str(exc_short.value) and "4" in str(exc_short.value)
+    assert Puzzle.objects.count() == 0
+
+    # Asking for 2 succeeds using only the 3 matching source problems
+    preview = preview_pack(combined, count=2, blind_mode=False, rng=random.Random(3))
+    allowed_ids = {s_dp_in.id, s_gr_in.id, s_dp_in2.id}
+    assert {p.source_problem_id for p in preview}.issubset(allowed_ids)
+
+    # Swapping pulls the remaining 3rd matching problem
+    replacement = swap_pack_slot(
+        combined,
+        exclude_puzzle_ids=[p.id for p in preview],
+        blind_mode=False,
+        rng=random.Random(3),
+    )
+    assert replacement.source_problem_id in allowed_ids
+    assert replacement.source_problem_id not in {p.source_problem_id for p in preview}
+
+    # Swapping once all 3 matching problems are excluded fails with exhausted (pack-appropriate message)
+    with pytest.raises(NoEligibleProblemError) as exc_swap:
+        swap_pack_slot(
+            combined,
+            exclude_puzzle_ids=[p.id for p in preview] + [replacement.id],
+            blind_mode=False,
+        )
+    assert exc_swap.value.reason == "exhausted"
+    assert "resetting history" not in str(exc_swap.value).lower()

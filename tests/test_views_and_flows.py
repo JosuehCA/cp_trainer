@@ -487,7 +487,7 @@ def test_pack_preview_and_swap_honor_filters_without_explicit_mode_param(
     assert preview.status_code == 200
     preview_html = preview.content.decode("utf-8")
     assert 'name="band" value="warmup"' in preview_html
-    assert 'name="topic" value="dp"' in preview_html
+    assert 'name="topics" value="dp"' in preview_html
 
     pub_html = preview_html.split('id="pack-publish-form"', 1)[1]
     ids = re.findall(r'name="puzzle_ids"\s+value="([a-z0-9]{8})"', pub_html)
@@ -775,6 +775,219 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
     assert 'id="pack-publish-form"' in ac_swap_html
     for pid in ac_ids:
         assert f'value="{pid}"' in ac_swap_html
+
+
+def test_pack_builder_page_renders_multi_topic_checkboxes_and_js_wiring(client, db):
+    resp = client.get("/packs/new")
+    assert resp.status_code == 200
+    body = resp.content.decode("utf-8")
+    assert 'id="pack-topic-picker"' in body
+    assert "<fieldset" in body and "<legend" in body
+    assert 'name="topics"' in body
+    assert 'value="dp"' in body
+    assert 'value="two pointers"' in body
+    assert 'id="pack-topics-clear"' in body
+    # Single-select <select name="topic"> replaced by multi-tag checkboxes on pack builder
+    assert '<select name="topic"' not in body
+
+    js = (
+        Path(__file__).resolve().parent.parent
+        / "trainer"
+        / "static"
+        / "trainer"
+        / "js"
+        / "app.js"
+    ).read_text(encoding="utf-8")
+    assert "setupPackTopicPicker" in js
+
+
+def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
+    client, db, settings, make_source_problem, override_fake_provider
+):
+    from trainer.models import Puzzle
+    from trainer.problem_bank import normalize_atcoder_difficulty
+
+    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    dp_in = make_source_problem(
+        external_id="cf:1300MT1", raw_difficulty=1300, normalized_difficulty=1300, topics=["dp"]
+    )
+    gr_in = make_source_problem(
+        external_id="cf:1400MT2", raw_difficulty=1400, normalized_difficulty=1400, topics=["greedy"]
+    )
+    both_in = make_source_problem(
+        external_id="cf:1450MT3",
+        raw_difficulty=1450,
+        normalized_difficulty=1450,
+        topics=["dp", "greedy"],
+    )
+    allowed_ids = {dp_in.id, gr_in.id, both_in.id}
+    # Outside rating range (even though tagged dp/greedy)
+    make_source_problem(
+        external_id="cf:1900MT4", raw_difficulty=1900, normalized_difficulty=1900, topics=["dp"]
+    )
+    # Inside rating range (wrong topic)
+    make_source_problem(
+        external_id="cf:1350MT5", raw_difficulty=1350, normalized_difficulty=1350, topics=["graphs"]
+    )
+    make_source_problem(
+        external_id="ac:abc340_c",
+        platform=SourceProblem.Platform.ATCODER,
+        raw_difficulty=600,
+        normalized_difficulty=normalize_atcoder_difficulty(600),
+        topics=[],
+    )
+    override_fake_provider(_ExplodingProvider())
+
+    # 1. Combined multi-tag + custom min-max shortage failure (3 match, need 4) -> 0 Puzzles created
+    short = client.post(
+        "/api/packs/preview",
+        {
+            "platform": "codeforces",
+            "band": "custom",
+            "min_rating": "1200",
+            "max_rating": "1500",
+            "topics": ["dp", "greedy"],
+            "count": "4",
+            "title": "Too Few Combined",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert short.status_code == 200
+    short_html = short.content.decode("utf-8")
+    assert "Could not build preview" in short_html
+    assert 'data-empty-reason="insufficient"' in short_html
+    assert "3" in short_html and "4" in short_html
+    assert Puzzle.objects.count() == 0
+
+    # 2. Multi-tag zero match -> no_match, 0 Puzzles created
+    empty = client.post(
+        "/api/packs/preview",
+        {
+            "platform": "codeforces",
+            "band": "all",
+            "topics": ["fft", "flows"],
+            "count": "2",
+            "title": "No Matching Tags",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert empty.status_code == 200
+    assert 'data-empty-reason="no_match"' in empty.content.decode("utf-8")
+    assert Puzzle.objects.count() == 0
+
+    # 3. Multi-tag on untagged AtCoder -> empty_atcoder_topic mentioning both tags
+    ac_empty = client.post(
+        "/api/packs/preview",
+        {
+            "platform": "atcoder",
+            "band": "all",
+            "topics": ["dp", "greedy"],
+            "count": "2",
+            "title": "AC Multi",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert ac_empty.status_code == 200
+    ac_html = ac_empty.content.decode("utf-8")
+    assert 'data-empty-reason="empty_atcoder_topic"' in ac_html
+    assert "dp" in ac_html and "greedy" in ac_html
+    assert Puzzle.objects.count() == 0
+
+    # 4. Valid multi-tag OR + custom range preview preserves ALL selected topics across swap
+    preview = client.post(
+        "/api/packs/preview",
+        {
+            "platform": "codeforces",
+            "band": "custom",
+            "min_rating": "1200",
+            "max_rating": "1500",
+            "topics": ["dp", "greedy"],
+            "count": "2",
+            "title": "DP + Greedy Pack",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert preview.status_code == 200
+    preview_html = preview.content.decode("utf-8")
+    assert 'name="topics" value="dp"' in preview_html
+    assert 'name="topics" value="greedy"' in preview_html
+    ids = re.findall(
+        r'name="puzzle_ids"\s+value="([a-z0-9]{8})"',
+        preview_html.split('id="pack-publish-form"', 1)[1],
+    )
+    assert len(ids) == 2
+    assert set(
+        Puzzle.objects.filter(pk__in=ids).values_list("source_problem_id", flat=True)
+    ).issubset(allowed_ids)
+
+    # 5. Swap respects BOTH selected topics and custom range
+    swap_ok = client.post(
+        "/api/packs/swap",
+        {
+            "title": "DP + Greedy Pack",
+            "slot_index": "0",
+            "platform": "codeforces",
+            "band": "custom",
+            "min_rating": "1200",
+            "max_rating": "1500",
+            "topics": ["dp", "greedy"],
+            "puzzle_ids": ids,
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert swap_ok.status_code == 200
+    swap_html = swap_ok.content.decode("utf-8")
+    assert 'name="topics" value="dp"' in swap_html
+    assert 'name="topics" value="greedy"' in swap_html
+    swapped_ids = re.findall(
+        r'name="puzzle_ids"\s+value="([a-z0-9]{8})"',
+        swap_html.split('id="pack-publish-form"', 1)[1],
+    )
+    assert swapped_ids[0] != ids[0]
+    assert set(
+        Puzzle.objects.filter(pk__in=swapped_ids).values_list("source_problem_id", flat=True)
+    ).issubset(allowed_ids)
+
+    # 6. Swap when all 3 matching puzzles are already in a 3-puzzle pack fails gracefully & preserves preview
+    full_preview = client.post(
+        "/api/packs/preview",
+        {
+            "platform": "codeforces",
+            "band": "custom",
+            "min_rating": "1200",
+            "max_rating": "1500",
+            "topics": ["dp", "greedy"],
+            "count": "3",
+            "title": "Full 3",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    full_ids = re.findall(
+        r'name="puzzle_ids"\s+value="([a-z0-9]{8})"',
+        full_preview.content.decode("utf-8").split('id="pack-publish-form"', 1)[1],
+    )
+    assert len(full_ids) == 3
+
+    swap_exhausted = client.post(
+        "/api/packs/swap",
+        {
+            "title": "Full 3",
+            "slot_index": "1",
+            "platform": "codeforces",
+            "band": "custom",
+            "min_rating": "1200",
+            "max_rating": "1500",
+            "topics": ["dp", "greedy"],
+            "puzzle_ids": full_ids,
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert swap_exhausted.status_code == 200
+    exhausted_html = swap_exhausted.content.decode("utf-8")
+    assert "Swap failed" in exhausted_html
+    assert 'id="pack-publish-form"' in exhausted_html
+    for pid in full_ids:
+        assert f'value="{pid}"' in exhausted_html
 
 
 def test_frontend_js_pins_htmx_parameters_before_swap_hint_sync_clamped_elo_and_no_prefetch():

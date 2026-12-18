@@ -106,6 +106,19 @@ def _parse_exclude_ids(raw: Any) -> set[int]:
     return result
 
 
+def _parse_topics_from_post(request: HttpRequest) -> tuple[str, ...]:
+    raw_items = [*request.POST.getlist("topics"), *request.POST.getlist("topic")]
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw_items:
+        normalized = " ".join(str(item).strip().lower().split())
+        if not normalized or normalized == "random" or normalized in seen:
+            continue
+        seen.add(normalized)
+        out.append(normalized)
+    return tuple(out)
+
+
 def _parse_filter_from_post(
     request: HttpRequest, *, force_practice: bool = False
 ) -> tuple[ProblemFilter, bool]:
@@ -136,9 +149,7 @@ def _parse_filter_from_post(
     max_rating = _parse_int(request.POST.get("max_rating"))
     if min_rating is not None and max_rating is not None and min_rating > max_rating:
         min_rating, max_rating = max_rating, min_rating
-    topic = (request.POST.get("topic") or "").strip().lower() or None
-    if topic == "random":
-        topic = None
+    topics = _parse_topics_from_post(request)
 
     return (
         ProblemFilter(
@@ -146,7 +157,8 @@ def _parse_filter_from_post(
             band=band,  # type: ignore[arg-type]
             min_rating=min_rating,
             max_rating=max_rating,
-            topic=topic,
+            topic=topics[0] if len(topics) == 1 else None,
+            topics=topics,
             exclude_source_ids=exclude_ids,
         ),
         blind_mode,
@@ -648,7 +660,7 @@ def api_pack_preview(request: HttpRequest) -> HttpResponse:
             "blind_mode": blind_mode,
             "filter_platform": filters.platform,
             "filter_band": filters.band,
-            "filter_topic": filters.topic or "",
+            "filter_topics": list(filters.effective_topics),
             "filter_min": "" if filters.min_rating is None else filters.min_rating,
             "filter_max": "" if filters.max_rating is None else filters.max_rating,
         },
@@ -694,7 +706,7 @@ def api_pack_swap(request: HttpRequest) -> HttpResponse:
         "blind_mode": blind_mode,
         "filter_platform": filters.platform,
         "filter_band": filters.band,
-        "filter_topic": filters.topic or "",
+        "filter_topics": list(filters.effective_topics),
         "filter_min": "" if filters.min_rating is None else filters.min_rating,
         "filter_max": "" if filters.max_rating is None else filters.max_rating,
     }

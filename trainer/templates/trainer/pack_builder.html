@@ -67,29 +67,17 @@
       </label>
     </div>
 
-    <div class="filter-row">
-      <label class="field">
-        <span class="field-label">Difficulty</span>
-        <select name="band" id="pack-band">
-          <option value="all" selected>All ratings (Random)</option>
-          <option value="warmup">Warm-up (800–1100)</option>
-          <option value="club_core">Club Core (1100–1500)</option>
-          <option value="contest_solid">Contest Solid (1500–1900)</option>
-          <option value="hard">Hard (1900–2300)</option>
-          <option value="custom">Custom min–max</option>
-        </select>
-      </label>
-
-      <label class="field">
-        <span class="field-label">Topic</span>
-        <select name="topic">
-          <option value="random" selected>Random (all topics)</option>
-          {% for topic in allowed_topics %}
-            <option value="{{ topic }}">{{ topic }}</option>
-          {% endfor %}
-        </select>
-      </label>
-    </div>
+    <label class="field" for="pack-band">
+      <span class="field-label">Difficulty</span>
+      <select name="band" id="pack-band">
+        <option value="all" selected>All ratings (Random)</option>
+        <option value="warmup">Warm-up (800–1100)</option>
+        <option value="club_core">Club Core (1100–1500)</option>
+        <option value="contest_solid">Contest Solid (1500–1900)</option>
+        <option value="hard">Hard (1900–2300)</option>
+        <option value="custom">Custom min–max</option>
+      </select>
+    </label>
 
     <div id="pack-custom-range-row" class="filter-row" hidden>
       <label class="field" for="pack-min-rating">
@@ -101,6 +89,33 @@
         <input type="number" name="max_rating" id="pack-max-rating" inputmode="numeric" placeholder="1600" step="50">
       </label>
     </div>
+
+    <details class="topic-picker" id="pack-topic-picker">
+      <summary class="topic-picker-summary">
+        <span class="field-label">Topics</span>
+        <span class="topic-picker-value" id="pack-topics-summary">Random (all topics)</span>
+      </summary>
+      <fieldset class="topic-fieldset">
+        <legend class="visually-hidden">Filter by topics (matches any selected)</legend>
+        <div class="topic-picker-toolbar">
+          <span class="muted topic-picker-hint">Matches any selected tag. Leave empty for all topics.</span>
+          <button type="button" class="btn-ghost btn-sm" id="pack-topics-clear" hidden>Clear</button>
+        </div>
+        <div class="topic-option-grid">
+          {% for topic in allowed_topics %}
+          <label class="topic-option" for="pack-topic-{{ forloop.counter }}">
+            <input
+              type="checkbox"
+              id="pack-topic-{{ forloop.counter }}"
+              name="topics"
+              value="{{ topic }}"
+            >
+            <span>{{ topic }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+    </details>
 
     <label class="checkbox-field" for="pack-blind">
       <input type="checkbox" name="blind_mode" id="pack-blind" value="1">
