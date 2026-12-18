@@ -106,8 +106,10 @@ def _parse_exclude_ids(raw: Any) -> set[int]:
     return result
 
 
-def _parse_filter_from_post(request: HttpRequest) -> tuple[ProblemFilter, bool]:
-    mode = (request.POST.get("mode") or "rated").strip().lower()
+def _parse_filter_from_post(
+    request: HttpRequest, *, force_practice: bool = False
+) -> tuple[ProblemFilter, bool]:
+    mode = "practice" if force_practice else (request.POST.get("mode") or "rated").strip().lower()
     platform = (request.POST.get("platform") or "both").strip().lower()
     if platform not in _VALID_PLATFORMS:
         platform = "both"
@@ -611,13 +613,7 @@ def api_pack_preview(request: HttpRequest) -> HttpResponse:
             created,
         )
 
-    filters, blind_mode = _parse_filter_from_post(request)
-    if filters.band == "rated":
-        filters = ProblemFilter(
-            platform=filters.platform,
-            band="all",
-            topic=filters.topic,
-        )
+    filters, blind_mode = _parse_filter_from_post(request, force_practice=True)
     count = _parse_int(request.POST.get("count"), DEFAULT_PACK_SIZE) or DEFAULT_PACK_SIZE
     title = (request.POST.get("title") or "Club Warm-up Pack").strip()[:120]
 
@@ -673,9 +669,7 @@ def api_pack_swap(request: HttpRequest) -> HttpResponse:
             created,
         )
 
-    filters, blind_mode = _parse_filter_from_post(request)
-    if filters.band == "rated":
-        filters = ProblemFilter(platform=filters.platform, band="all", topic=filters.topic)
+    filters, blind_mode = _parse_filter_from_post(request, force_practice=True)
 
     current_ids = [pid.strip() for pid in request.POST.getlist("puzzle_ids") if pid.strip()]
     slot_index = _parse_int(request.POST.get("slot_index"), 0) or 0

@@ -447,6 +447,77 @@ def test_failed_pack_swap_preserves_existing_preview_and_publish_form(
         assert f'value="{pid}"' in html
 
 
+def test_pack_preview_and_swap_honor_filters_without_explicit_mode_param(
+    client, db, settings, make_source_problem, override_fake_provider
+):
+    from trainer.models import Puzzle
+
+    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    dp_sources = [
+        make_source_problem(
+            external_id=f"cf:90{i}A",
+            raw_difficulty=900,
+            normalized_difficulty=900,
+            topics=["dp"],
+        )
+        for i in range(3)
+    ]
+    dp_source_ids = {s.id for s in dp_sources}
+    for i in range(5):
+        make_source_problem(
+            external_id=f"cf:210{i}G",
+            raw_difficulty=2100,
+            normalized_difficulty=2100,
+            topics=["graphs"],
+        )
+    override_fake_provider(_ExplodingProvider())
+
+    # Omit `mode=practice`: pack endpoints are always practice draws and must not drop filters
+    preview = client.post(
+        "/api/packs/preview",
+        {
+            "band": "warmup",
+            "platform": "codeforces",
+            "topic": "dp",
+            "count": "2",
+            "title": "DP Warm-up",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert preview.status_code == 200
+    preview_html = preview.content.decode("utf-8")
+    assert 'name="band" value="warmup"' in preview_html
+    assert 'name="topic" value="dp"' in preview_html
+
+    pub_html = preview_html.split('id="pack-publish-form"', 1)[1]
+    ids = re.findall(r'name="puzzle_ids"\s+value="([a-z0-9]{8})"', pub_html)
+    assert len(ids) == 2
+    drawn_source_ids = set(Puzzle.objects.filter(pk__in=ids).values_list("source_problem_id", flat=True))
+    assert drawn_source_ids.issubset(dp_source_ids)
+
+    swap_resp = client.post(
+        "/api/packs/swap",
+        {
+            "title": "DP Warm-up",
+            "slot_index": "0",
+            "band": "warmup",
+            "platform": "codeforces",
+            "topic": "dp",
+            "puzzle_ids": ids,
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert swap_resp.status_code == 200
+    swap_pub_html = swap_resp.content.decode("utf-8").split('id="pack-publish-form"', 1)[1]
+    swapped_ids = re.findall(r'name="puzzle_ids"\s+value="([a-z0-9]{8})"', swap_pub_html)
+    assert len(swapped_ids) == 2
+    swapped_source_ids = set(
+        Puzzle.objects.filter(pk__in=swapped_ids).values_list("source_problem_id", flat=True)
+    )
+    assert swapped_source_ids.issubset(dp_source_ids)
+    assert swapped_ids[0] != ids[0]
+
+
 def test_frontend_js_pins_htmx_parameters_before_swap_hint_sync_clamped_elo_and_no_prefetch():
     js = (
         Path(__file__).resolve().parent.parent
