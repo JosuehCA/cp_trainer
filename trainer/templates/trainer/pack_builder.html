@@ -76,6 +76,7 @@
           <option value="club_core">Club Core (1100–1500)</option>
           <option value="contest_solid">Contest Solid (1500–1900)</option>
           <option value="hard">Hard (1900–2300)</option>
+          <option value="custom">Custom min–max</option>
         </select>
       </label>
 
@@ -87,6 +88,17 @@
             <option value="{{ topic }}">{{ topic }}</option>
           {% endfor %}
         </select>
+      </label>
+    </div>
+
+    <div id="pack-custom-range-row" class="filter-row" hidden>
+      <label class="field" for="pack-min-rating">
+        <span class="field-label">Min rating (CF scale)</span>
+        <input type="number" name="min_rating" id="pack-min-rating" inputmode="numeric" placeholder="800" step="50">
+      </label>
+      <label class="field" for="pack-max-rating">
+        <span class="field-label">Max rating (CF scale)</span>
+        <input type="number" name="max_rating" id="pack-max-rating" inputmode="numeric" placeholder="1600" step="50">
       </label>
     </div>
 

@@ -567,12 +567,16 @@
   function setupFilterControls() {
     const modeInput = document.getElementById("filter-mode-input");
     const practiceBox = document.getElementById("practice-only-filters");
-    const bandSelect = document.getElementById("filter-band");
-    const customRow = document.getElementById("custom-range-row");
 
-    function updateBandVisibility() {
-      if (!bandSelect || !customRow) return;
-      customRow.hidden = bandSelect.value !== "custom";
+    function bindCustomRangeToggle(selectId, rowId) {
+      const select = document.getElementById(selectId);
+      const row = document.getElementById(rowId);
+      if (!select || !row) return;
+      const sync = () => {
+        row.hidden = select.value !== "custom";
+      };
+      select.addEventListener("change", sync);
+      sync();
     }
 
     document.querySelectorAll(".mode-btn").forEach((btn) => {
@@ -588,7 +592,8 @@
       });
     });
 
-    if (bandSelect) bandSelect.addEventListener("change", updateBandVisibility);
+    bindCustomRangeToggle("filter-band", "custom-range-row");
+    bindCustomRangeToggle("pack-band", "pack-custom-range-row");
 
     const playForm = document.getElementById("play-filter-form");
     if (playForm) {
@@ -599,8 +604,6 @@
         evt.detail.parameters.exclude_source_ids = JSON.stringify(state.seenSourceIds || []);
       });
     }
-
-    updateBandVisibility();
   }
 
   function setupDialogAndGlobalClicks() {

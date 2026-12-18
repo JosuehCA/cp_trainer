@@ -582,6 +582,201 @@ def test_pack_preview_failure_paths_report_clear_errors_without_creating_puzzles
     assert Puzzle.objects.count() == 0
 
 
+def test_pack_builder_page_renders_custom_minmax_controls_and_js_wiring(client, db):
+    resp = client.get("/packs/new")
+    assert resp.status_code == 200
+    body = resp.content.decode("utf-8")
+    assert 'value="custom"' in body
+    assert 'id="pack-custom-range-row"' in body
+    assert 'name="min_rating"' in body
+    assert 'name="max_rating"' in body
+
+    js = (
+        Path(__file__).resolve().parent.parent
+        / "trainer"
+        / "static"
+        / "trainer"
+        / "js"
+        / "app.js"
+    ).read_text(encoding="utf-8")
+    assert "pack-band" in js
+    assert "pack-custom-range-row" in js
+
+
+def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
+    client, db, settings, make_source_problem, override_fake_provider
+):
+    from trainer.models import Puzzle
+    from trainer.problem_bank import normalize_atcoder_difficulty
+
+    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    cf_low = make_source_problem(external_id="cf:900M", raw_difficulty=900, normalized_difficulty=900)
+    cf_in = [
+        make_source_problem(external_id="cf:1250M", raw_difficulty=1250, normalized_difficulty=1250),
+        make_source_problem(external_id="cf:1350M", raw_difficulty=1350, normalized_difficulty=1350),
+        make_source_problem(external_id="cf:1450M", raw_difficulty=1450, normalized_difficulty=1450),
+    ]
+    cf_in_ids = {s.id for s in cf_in}
+    make_source_problem(external_id="cf:2000M", raw_difficulty=2000, normalized_difficulty=2000)
+
+    ac_in = [
+        make_source_problem(
+            external_id="ac:abc320_c",
+            platform=SourceProblem.Platform.ATCODER,
+            raw_difficulty=700,
+            normalized_difficulty=normalize_atcoder_difficulty(700),
+            topics=[],
+        ),
+        make_source_problem(
+            external_id="ac:abc320_d",
+            platform=SourceProblem.Platform.ATCODER,
+            raw_difficulty=850,
+            normalized_difficulty=normalize_atcoder_difficulty(850),
+            topics=[],
+        ),
+    ]
+    ac_in_ids = {s.id for s in ac_in}
+    make_source_problem(
+        external_id="ac:abc320_f",
+        platform=SourceProblem.Platform.ATCODER,
+        raw_difficulty=1500,
+        normalized_difficulty=normalize_atcoder_difficulty(1500),
+        topics=[],
+    )
+    override_fake_provider(_ExplodingProvider())
+
+    # 1. Shortage failure in narrow custom range (only 1 CF problem in 1200..1300, need 2) -> 0 Puzzles created
+    short = client.post(
+        "/api/packs/preview",
+        {
+            "platform": "codeforces",
+            "band": "custom",
+            "min_rating": "1200",
+            "max_rating": "1300",
+            "count": "2",
+            "title": "Too Narrow",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert short.status_code == 200
+    short_html = short.content.decode("utf-8")
+    assert 'data-empty-reason="insufficient"' in short_html
+    assert "1" in short_html and "2" in short_html
+    assert Puzzle.objects.count() == 0
+
+    # 2. Empty custom range -> no_match
+    empty = client.post(
+        "/api/packs/preview",
+        {
+            "platform": "codeforces",
+            "band": "custom",
+            "min_rating": "2400",
+            "max_rating": "2800",
+            "count": "2",
+            "title": "Empty Range",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert empty.status_code == 200
+    assert 'data-empty-reason="no_match"' in empty.content.decode("utf-8")
+    assert Puzzle.objects.count() == 0
+
+    # 3. Valid custom range (with inverted min > max auto-normalized) preserves range across swap
+    preview = client.post(
+        "/api/packs/preview",
+        {
+            "platform": "codeforces",
+            "band": "custom",
+            "min_rating": "1500",
+            "max_rating": "1200",
+            "count": "2",
+            "title": "Mid Range",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert preview.status_code == 200
+    html = preview.content.decode("utf-8")
+    assert 'name="band" value="custom"' in html
+    assert 'name="min_rating" value="1200"' in html
+    assert 'name="max_rating" value="1500"' in html
+
+    pub_html = html.split('id="pack-publish-form"', 1)[1]
+    ids = re.findall(r'name="puzzle_ids"\s+value="([a-z0-9]{8})"', pub_html)
+    assert len(ids) == 2
+    drawn_sources = set(Puzzle.objects.filter(pk__in=ids).values_list("source_problem_id", flat=True))
+    assert drawn_sources.issubset(cf_in_ids)
+    assert cf_low.id not in drawn_sources
+
+    swap_resp = client.post(
+        "/api/packs/swap",
+        {
+            "title": "Mid Range",
+            "slot_index": "0",
+            "platform": "codeforces",
+            "band": "custom",
+            "min_rating": "1200",
+            "max_rating": "1500",
+            "puzzle_ids": ids,
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert swap_resp.status_code == 200
+    swap_html = swap_resp.content.decode("utf-8")
+    assert 'name="min_rating" value="1200"' in swap_html
+    assert 'name="max_rating" value="1500"' in swap_html
+    swap_ids = re.findall(
+        r'name="puzzle_ids"\s+value="([a-z0-9]{8})"',
+        swap_html.split('id="pack-publish-form"', 1)[1],
+    )
+    assert set(
+        Puzzle.objects.filter(pk__in=swap_ids).values_list("source_problem_id", flat=True)
+    ).issubset(cf_in_ids)
+    assert swap_ids[0] != ids[0]
+
+    # 4. AtCoder custom range converts CF-scale min/max internally
+    ac_preview = client.post(
+        "/api/packs/preview",
+        {
+            "platform": "atcoder",
+            "band": "custom",
+            "min_rating": "1200",
+            "max_rating": "1450",
+            "count": "2",
+            "title": "AC Mid",
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert ac_preview.status_code == 200
+    ac_ids = re.findall(
+        r'name="puzzle_ids"\s+value="([a-z0-9]{8})"',
+        ac_preview.content.decode("utf-8").split('id="pack-publish-form"', 1)[1],
+    )
+    assert set(
+        Puzzle.objects.filter(pk__in=ac_ids).values_list("source_problem_id", flat=True)
+    ) == ac_in_ids
+
+    # 5. Swap on AtCoder custom range with no spares left preserves preview and reports Swap failed
+    ac_swap = client.post(
+        "/api/packs/swap",
+        {
+            "title": "AC Mid",
+            "slot_index": "0",
+            "platform": "atcoder",
+            "band": "custom",
+            "min_rating": "1200",
+            "max_rating": "1450",
+            "puzzle_ids": ac_ids,
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert ac_swap.status_code == 200
+    ac_swap_html = ac_swap.content.decode("utf-8")
+    assert "Swap failed" in ac_swap_html
+    assert 'id="pack-publish-form"' in ac_swap_html
+    for pid in ac_ids:
+        assert f'value="{pid}"' in ac_swap_html
+
+
 def test_frontend_js_pins_htmx_parameters_before_swap_hint_sync_clamped_elo_and_no_prefetch():
     js = (
         Path(__file__).resolve().parent.parent

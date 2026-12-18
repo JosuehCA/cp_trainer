@@ -649,8 +649,8 @@ def api_pack_preview(request: HttpRequest) -> HttpResponse:
             "filter_platform": filters.platform,
             "filter_band": filters.band,
             "filter_topic": filters.topic or "",
-            "filter_min": filters.min_rating or "",
-            "filter_max": filters.max_rating or "",
+            "filter_min": "" if filters.min_rating is None else filters.min_rating,
+            "filter_max": "" if filters.max_rating is None else filters.max_rating,
         },
     )
     return _attach_client_cookie(resp, token, created)
@@ -695,8 +695,8 @@ def api_pack_swap(request: HttpRequest) -> HttpResponse:
         "filter_platform": filters.platform,
         "filter_band": filters.band,
         "filter_topic": filters.topic or "",
-        "filter_min": filters.min_rating or "",
-        "filter_max": filters.max_rating or "",
+        "filter_min": "" if filters.min_rating is None else filters.min_rating,
+        "filter_max": "" if filters.max_rating is None else filters.max_rating,
     }
 
     try:
