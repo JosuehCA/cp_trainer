@@ -1049,3 +1049,61 @@ def test_top_nav_css_prevents_brand_logo_brackets_from_wrapping_on_mobile():
     assert "white-space: nowrap" in brand
     assert "flex-shrink: 0" in brand_mark
     assert "white-space: nowrap" in brand_mark
+
+
+def test_pack_preview_and_swap_display_problem_title_with_slot_and_platform_label(
+    client, db, settings, make_source_problem, override_fake_provider
+):
+    from trainer.models import Puzzle
+
+    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    titles = ["Orac and Models", "Flipping Game", "BerSU Ball"]
+    for i, title in enumerate(titles):
+        make_source_problem(
+            external_id=f"cf:210{i}T",
+            title=title,
+            raw_difficulty=2100,
+            normalized_difficulty=2100,
+        )
+    override_fake_provider(_ExplodingProvider())
+
+    preview = client.post(
+        "/api/packs/preview",
+        {"platform": "codeforces", "band": "all", "count": "2", "title": "Club Set", "blind_mode": "1"},
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert preview.status_code == 200
+    preview_html = preview.content.decode("utf-8")
+    ids = re.findall(
+        r'name="puzzle_ids"\s+value="([a-z0-9]{8})"',
+        preview_html.split('id="pack-publish-form"', 1)[1],
+    )
+    assert len(ids) == 2
+    by_id = {
+        p.id: p.source_problem.title
+        for p in Puzzle.objects.select_related("source_problem").filter(pk__in=ids)
+    }
+    assert f"<strong>#1 (CF 2100): {by_id[ids[0]]}</strong>" in preview_html
+    assert f"<strong>#2 (CF 2100): {by_id[ids[1]]}</strong>" in preview_html
+
+    swap = client.post(
+        "/api/packs/swap",
+        {
+            "title": "Club Set",
+            "slot_index": "0",
+            "platform": "codeforces",
+            "band": "all",
+            "blind_mode": "1",
+            "puzzle_ids": ids,
+        },
+        HTTP_X_PACK_PASSPHRASE="officers-only",
+    )
+    assert swap.status_code == 200
+    swap_html = swap.content.decode("utf-8")
+    swapped_ids = re.findall(
+        r'name="puzzle_ids"\s+value="([a-z0-9]{8})"',
+        swap_html.split('id="pack-publish-form"', 1)[1],
+    )
+    new_title = Puzzle.objects.select_related("source_problem").get(pk=swapped_ids[0]).source_problem.title
+    assert new_title != by_id[ids[0]]
+    assert f"<strong>#1 (CF 2100): {new_title}</strong>" in swap_html

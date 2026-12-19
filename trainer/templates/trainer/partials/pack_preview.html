@@ -29,7 +29,7 @@
     {% for p in puzzles %}
     <li class="preview-item">
       <div class="preview-item-top">
-        <strong>#{{ forloop.counter }} · {{ p.platform_label }}</strong>
+        <strong>#{{ forloop.counter }} ({{ p.platform_label }}): {{ p.title }}</strong>
         <form
           hx-post="/api/packs/swap"
           hx-target="#pack-preview-area"
