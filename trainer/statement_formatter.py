@@ -18,13 +18,16 @@ _ATCODER_SECTION_RE = re.compile(
     re.IGNORECASE,
 )
 _BARE_LATEX_SYMBOL_REGEXES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\\\{\{([^{}]*)\}\\\}"), r"{\1}"),
-    (re.compile(r"\\\{"), "{"),
-    (re.compile(r"\\\}"), "}"),
+    (re.compile(r"\\+\{\{([^{}]*)\}\\+\}"), r"{\1}"),
+    (re.compile(r"\\+\{"), "{"),
+    (re.compile(r"\\+\}"), "}"),
     (re.compile(r"\^\{\\circ\}|\\circ(?![A-Za-z])"), "°"),
+    (re.compile(r"\\not\s*="), "≠"),
+    (re.compile(r"\\not\s*\\in(?![A-Za-z])"), "∉"),
     (re.compile(r"\\leq(?![A-Za-z])|\\le(?![A-Za-z])"), "≤"),
     (re.compile(r"\\geq(?![A-Za-z])|\\ge(?![A-Za-z])"), "≥"),
     (re.compile(r"\\neq(?![A-Za-z])|\\ne(?![A-Za-z])"), "≠"),
+    (re.compile(r"\\equiv(?![A-Za-z])"), "≡"),
     (re.compile(r"\\lt(?![A-Za-z])"), "<"),
     (re.compile(r"\\gt(?![A-Za-z])"), ">"),
     (re.compile(r"\\times(?![A-Za-z])"), "×"),
@@ -43,9 +46,25 @@ _BARE_LATEX_SYMBOL_REGEXES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\\oplus(?![A-Za-z])"), "⊕"),
     (re.compile(r"\\sum(?![A-Za-z])"), "∑"),
     (re.compile(r"\\prod(?![A-Za-z])"), "∏"),
-    (re.compile(r"\\(gcd|max|min|log)(?![A-Za-z])"), r"\1"),
+    (re.compile(r"\\infty(?![A-Za-z])"), "∞"),
+    (re.compile(r"\\alpha(?![A-Za-z])"), "α"),
+    (re.compile(r"\\beta(?![A-Za-z])"), "β"),
+    (re.compile(r"\\gamma(?![A-Za-z])"), "γ"),
+    (re.compile(r"\\delta(?![A-Za-z])"), "δ"),
+    (re.compile(r"\\epsilon(?![A-Za-z])"), "ε"),
+    (re.compile(r"\\theta(?![A-Za-z])"), "θ"),
+    (re.compile(r"\\lambda(?![A-Za-z])"), "λ"),
+    (re.compile(r"\\mu(?![A-Za-z])"), "μ"),
+    (re.compile(r"\\pi(?![A-Za-z])"), "π"),
+    (re.compile(r"\\sigma(?![A-Za-z])"), "σ"),
+    (re.compile(r"\\phi(?![A-Za-z])"), "φ"),
+    (re.compile(r"\\omega(?![A-Za-z])"), "ω"),
+    (re.compile(r"\\(gcd|lcm|max|min|log|ln|exp|sin|cos|tan|det|lim|arg)(?![A-Za-z])"), r"\1"),
     (re.compile(r"\\(?:bmod|mod)(?![A-Za-z])"), "mod"),
-    (re.compile(r"\\[,;]"), " "),
+    (re.compile(r"\\(?:qquad|quad)(?![A-Za-z])"), " "),
+    (re.compile(r"\\displaystyle\s*"), ""),
+    (re.compile(r"\\%"), "%"),
+    (re.compile(r"\\[,; ]"), " "),
     (re.compile(r"\\!"), ""),
 )
 _BARE_LATEX_COLOR_WRAPPED_RE = re.compile(r"\\color\{[^{}]+\}\{([^{}]*)\}")
@@ -53,16 +72,23 @@ _BARE_LATEX_BF_COLOR_RE = re.compile(r"\{\\bf\s*\\color\{[^{}]+\}\s*([^{}]+)\}")
 _BARE_LATEX_COLOR_BARE_RE = re.compile(r"\\color\{[^{}]+\}\s*")
 _BARE_LATEX_RM_RE = re.compile(r"\{\\rm\s+([^{}]+)\}")
 _BARE_LATEX_TEXT_CMD_RE = re.compile(
-    r"\\(?:text|mathrm|operatorname|mathbf|mathit|texttt|textbf|underline|bf)\{([^{}]*)\}"
+    r"\\(?:text|mathrm|textrm|mbox|operatorname|mathbf|mathit|texttt|textbf|underline|bf)\{([^{}]*)\}"
 )
 _BARE_LATEX_TEXTBF_BARE_RE = re.compile(r"\\textbf\s+([^\s,\])\}]+)")
 _BARE_LATEX_FRAC_BRACED_RE = re.compile(r"\\frac\{([^{}]+)\}\{([^{}]+)\}")
 _BARE_LATEX_FRAC_BARE_RE = re.compile(r"\\frac\s+([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)")
+_BARE_LATEX_BINOM_RE = re.compile(r"\\binom\{([^{}]+)\}\{([^{}]+)\}")
+_BARE_LATEX_SQRT_RE = re.compile(r"\\sqrt\{([^{}]+)\}")
 _BARE_LATEX_PMOD_RE = re.compile(r"\\pmod\{([^{}]+)\}")
+_BARE_LATEX_PMOD_BARE_RE = re.compile(r"\\pmod\s+([A-Za-z0-9_]+)")
 _BARE_LATEX_XRIGHTARROW_RE = re.compile(r"\\xrightarrow(?:\[[^\[\]]*\])?\{([^{}]*)\}")
 _BARE_LATEX_XRIGHTARROW_BARE_RE = re.compile(r"\\xrightarrow(?![A-Za-z])")
 _BARE_LATEX_HSPACE_RE = re.compile(r"\\hspace\{[^{}]*\}")
-_BARE_LATEX_SIZING_RE = re.compile(r"\\(?:left|right|Bigg|bigg|Big|big)(?=[(\[\]|⌈⌉⌊⌋{}⟨⟩.\s])")
+_BARE_LATEX_SIZING_RE = re.compile(r"\\(?:left|right|Bigg|bigg|Big|big)(?=[()\[\]|⌈⌉⌊⌋{}⟨⟩.\s])")
+_BARE_LATEX_CASES_RE = re.compile(r"\\begin\{cases\}(.*?)\\end\{cases\}", re.DOTALL)
+_BARE_LATEX_ENV_WRAPPER_RE = re.compile(r"\\(?:begin|end)\{(?:eqnarray\*?|align\*?|equation\*?)\}")
+_BARE_LATEX_SINGLE_TILDE_RE = re.compile(r"(?<![\s~])~(?![\s~])")
+_DOUBLE_ESCAPED_KATEX_PAREN_RE = re.compile(r"\\\\\((.+?)\\\\\)", re.DOTALL)
 _SIMPLE_FRAC_TOKEN_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _PICTURE_NOTE_LINE_RE = re.compile(
     r"^\s*(?:(?:the\s+)?picture\s+(?:for|from)|here\s+is\s+the\s+picture|and\s+here\s+is\s+the\s+picture|"
@@ -94,12 +120,38 @@ def is_picture_only_note(text: str) -> bool:
     return len(remaining) == 0
 
 
+def _has_katex_delimiters(text: str) -> bool:
+    return any(delim in text for delim in ("$$$", "$$", "\\(", "\\["))
+
+
+def _normalize_katex_delimiters(text: str) -> str:
+    if "\\\\(" in text and "\\\\)" in text:
+        return _DOUBLE_ESCAPED_KATEX_PAREN_RE.sub(r"\\(\1\\)", text)
+    return text
+
+
 def _format_frac_match(match: re.Match[str]) -> str:
     num = match.group(1).strip()
     den = match.group(2).strip()
-    if _SIMPLE_FRAC_TOKEN_RE.match(num) and _SIMPLE_FRAC_TOKEN_RE.match(den):
-        return f"{num}/{den}"
-    return f"({num})/({den})"
+    num_fmt = num if _SIMPLE_FRAC_TOKEN_RE.match(num) else f"({num})"
+    den_fmt = den if _SIMPLE_FRAC_TOKEN_RE.match(den) else f"({den})"
+    return f"{num_fmt}/{den_fmt}"
+
+
+def _format_sqrt_match(match: re.Match[str]) -> str:
+    body = match.group(1).strip()
+    if _SIMPLE_FRAC_TOKEN_RE.match(body):
+        return f"√{body}"
+    return f"√({body})"
+
+
+def _format_cases_match(match: re.Match[str]) -> str:
+    rows = [
+        re.sub(r"\s*&\s*", " ", row.strip())
+        for row in re.split(r"\\{2,}", match.group(1).strip())
+        if row.strip()
+    ]
+    return "{ " + "; ".join(rows) + " }"
 
 
 def _format_xrightarrow_match(match: re.Match[str]) -> str:
@@ -109,32 +161,43 @@ def _format_xrightarrow_match(match: re.Match[str]) -> str:
 
 def _clean_bare_latex(text: str) -> str:
     """Convert bare LaTeX macros (without KaTeX delimiters) into clean readable Unicode/text."""
-    if not text or any(delim in text for delim in ("$$$", "$$", "\\(", "\\[")):
+    if not text:
         return text
+    normalized = _normalize_katex_delimiters(text)
+    if _has_katex_delimiters(normalized):
+        return normalized
 
-    cleaned = text
-    # Iteratively unwrap nested style/color/text macros (e.g. \mathbf{\color{blue}{2}})
-    for _ in range(3):
+    cleaned = _BARE_LATEX_ENV_WRAPPER_RE.sub("", normalized)
+    cleaned = _BARE_LATEX_CASES_RE.sub(_format_cases_match, cleaned)
+
+    for pattern, replacement in _BARE_LATEX_SYMBOL_REGEXES:
+        cleaned = pattern.sub(replacement, cleaned)
+
+    # Iteratively unwrap nested style/color/text/frac/binom/sqrt macros
+    for _ in range(4):
         prev = cleaned
+        cleaned = _BARE_LATEX_SIZING_RE.sub("", cleaned)
         cleaned = _BARE_LATEX_BF_COLOR_RE.sub(r"\1", cleaned)
         cleaned = _BARE_LATEX_COLOR_WRAPPED_RE.sub(r"\1", cleaned)
         cleaned = _BARE_LATEX_COLOR_BARE_RE.sub("", cleaned)
         cleaned = _BARE_LATEX_RM_RE.sub(r"\1", cleaned)
         cleaned = _BARE_LATEX_TEXT_CMD_RE.sub(r"\1", cleaned)
         cleaned = _BARE_LATEX_TEXTBF_BARE_RE.sub(r"\1", cleaned)
+        cleaned = _BARE_LATEX_FRAC_BRACED_RE.sub(_format_frac_match, cleaned)
+        cleaned = _BARE_LATEX_BINOM_RE.sub(r"C(\1, \2)", cleaned)
+        cleaned = _BARE_LATEX_SQRT_RE.sub(_format_sqrt_match, cleaned)
         if cleaned == prev:
             break
 
-    cleaned = _BARE_LATEX_FRAC_BRACED_RE.sub(_format_frac_match, cleaned)
     cleaned = _BARE_LATEX_FRAC_BARE_RE.sub(r"\1/\2", cleaned)
     cleaned = _BARE_LATEX_PMOD_RE.sub(r" (mod \1)", cleaned)
+    cleaned = _BARE_LATEX_PMOD_BARE_RE.sub(r" (mod \1)", cleaned)
     cleaned = _BARE_LATEX_XRIGHTARROW_RE.sub(_format_xrightarrow_match, cleaned)
     cleaned = _BARE_LATEX_XRIGHTARROW_BARE_RE.sub("→", cleaned)
     cleaned = _BARE_LATEX_HSPACE_RE.sub(" ", cleaned)
     cleaned = _BARE_LATEX_SIZING_RE.sub("", cleaned)
-
-    for pattern, replacement in _BARE_LATEX_SYMBOL_REGEXES:
-        cleaned = pattern.sub(replacement, cleaned)
+    cleaned = _BARE_LATEX_SINGLE_TILDE_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"(?<=\S)[ \t]{2,}", " ", cleaned)
     return cleaned
 
 

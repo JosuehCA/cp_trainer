@@ -144,3 +144,81 @@ def test_format_codeforces_sample_note_cleans_bare_latex_braces_and_macros():
     )
     katex_html = str(format_source_problem(sp_katex).sample_note_html)
     assert "$$$S = \\{1, 2, 3\\}$$$" in katex_html
+
+
+def test_format_atcoder_cleans_thin_spaces_sizing_nested_frac_and_extra_macros():
+    sp = SourceProblem(
+        external_id="ac:abc100_c",
+        platform=SourceProblem.Platform.ATCODER,
+        title="C. *3 or /2",
+        url="https://atcoder.jp/contests/abc100/tasks/abc100_c",
+        statement=(
+            "Compute \\frac{1}{\\frac{1}{A_1} + \\ldots + \\frac{1}{A_N}} and "
+            "\\binom{N}{a_1} \\times \\sqrt{p^2+q^2} + \\sqrt{a}.\n\n"
+            "Use x_1~\\textrm{xor}~x_2, A_i \\mbox{ XOR } A_j, "
+            "(i = 1, 2, \\cdots, M\\right), \\left\\lfloor N/2 \\right\\rfloor, "
+            "\\max \\\\{ x :\\ 1 \\leq x \\leq |S|\\\\}, "
+            "(\\cos(2\\pi T_i), \\sin(\\alpha)), "
+            "f(i) \\equiv a_i \\pmod p, (i+j) \\% 3, S \\not= T, "
+            "\\displaystyle \\sum x \\quad y, and pattern /\\/\\/\\/.\n\n"
+            "Piecewise: \\begin{eqnarray} a_j = \\begin{cases} x_i & (j = 0) \\\\\\ "
+            "a_{j-1} & (0 < j \\leq n_i - 1) \\end{cases}\\end{eqnarray}\n\n"
+            "Constraints\n\n"
+            "* N is an integer between 1 and 10 \\ 000 (inclusive).\n"
+            "* a_i is an integer between 1 and 1 \\ 000 \\ 000 \\ 000 (inclusive).\n"
+            "* ~~1~~ 2 \\leq K \\leq 100\n"
+        ),
+        constraints_text="",
+        reference_solution="C++ AC",
+        normalized_difficulty=900,
+    )
+    formatted = format_source_problem(sp)
+    stmt = str(formatted.statement_html)
+    cons = str(formatted.constraints_html)
+
+    assert "10 000 (inclusive)." in cons
+    assert "1 000 000 000 (inclusive)." in cons
+    assert "\\" not in cons
+    assert "~~1~~" in cons
+
+    assert "1/(1/A_1 + … + 1/A_N)" in stmt
+    assert "C(N, a_1) × √(p^2+q^2) + √a" in stmt
+    assert "x_1 xor x_2" in stmt
+    assert "A_i XOR A_j" in stmt
+    assert "(i = 1, 2, ⋯, M)" in stmt
+    assert "⌊ N/2 ⌋" in stmt
+    assert "max { x : 1 ≤ x ≤ |S|}" in stmt
+    assert "(cos(2π T_i), sin(α))" in stmt
+    assert "f(i) ≡ a_i (mod p)" in stmt
+    assert "(i+j) % 3" in stmt
+    assert "S ≠ T" in stmt
+    assert "/\\/\\/\\/" in stmt
+    assert "\\begin" not in stmt
+    assert "\\end" not in stmt
+    assert "\\displaystyle" not in stmt
+    assert "\\quad" not in stmt
+    assert "\\right" not in stmt
+    assert "\\left" not in stmt
+
+
+def test_format_atcoder_unescapes_double_backslash_katex_delimiters():
+    sp = SourceProblem(
+        external_id="ac:dwacon5th_prelims_e",
+        platform=SourceProblem.Platform.ATCODER,
+        title="E. Cyclic GCDs",
+        url="https://atcoder.jp/contests/dwacon5th-prelims/tasks/dwacon5th_prelims_e",
+        statement=(
+            "Niwango-kun has \\\\(N\\\\) chickens. "
+            "Let \\\\(b_i \\ (1 \\leq i \\leq N)\\\\) be the sum.\n\n"
+            "Input\n\n\\(N\\)\n"
+        ),
+        constraints_text="",
+        reference_solution="C++ AC",
+        normalized_difficulty=1800,
+    )
+    formatted = format_source_problem(sp)
+    stmt = str(formatted.statement_html)
+    assert "\\(N\\)" in stmt
+    assert "\\(b_i \\ (1 \\leq i \\leq N)\\)" in stmt
+    assert "\\\\(" not in stmt
+    assert "\\\\)" not in stmt
