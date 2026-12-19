@@ -181,15 +181,15 @@ def test_format_atcoder_cleans_thin_spaces_sizing_nested_frac_and_extra_macros()
     assert "\\" not in cons
     assert "~~1~~" in cons
 
-    assert "1/(1/A_1 + … + 1/A_N)" in stmt
-    assert "C(N, a_1) × √(p^2+q^2) + √a" in stmt
-    assert "x_1 xor x_2" in stmt
-    assert "A_i XOR A_j" in stmt
+    assert "1/(1/A<sub>1</sub> + … + 1/A<sub>N</sub>)" in stmt
+    assert "C(N, a<sub>1</sub>) × √(p<sup>2</sup>+q<sup>2</sup>) + √a" in stmt
+    assert "x<sub>1</sub> xor x<sub>2</sub>" in stmt
+    assert "A<sub>i</sub> XOR A<sub>j</sub>" in stmt
     assert "(i = 1, 2, ⋯, M)" in stmt
     assert "⌊ N/2 ⌋" in stmt
     assert "max { x : 1 ≤ x ≤ |S|}" in stmt
-    assert "(cos(2π T_i), sin(α))" in stmt
-    assert "f(i) ≡ a_i (mod p)" in stmt
+    assert "(cos(2π T<sub>i</sub>), sin(α))" in stmt
+    assert "f(i) ≡ a<sub>i</sub> (mod p)" in stmt
     assert "(i+j) % 3" in stmt
     assert "S ≠ T" in stmt
     assert "/\\/\\/\\/" in stmt
@@ -222,3 +222,35 @@ def test_format_atcoder_unescapes_double_backslash_katex_delimiters():
     assert "\\(b_i \\ (1 \\leq i \\leq N)\\)" in stmt
     assert "\\\\(" not in stmt
     assert "\\\\)" not in stmt
+
+
+def test_render_prose_html_formats_bare_math_subscripts_and_superscripts_safely():
+    # Reproduces both user-reported AtCoder statements (C. *3 or /2 & F. Circular) + edge cases
+    raw = (
+        "Sequence a = {a_1, a_2, ..., a_N} with 1 ≤ N ≤ 3 × 10^5 and 10^{-5}.\n\n"
+        "- Let q_i=min(p_{i-1},p_{i}), where p_0=p_N, P_{1,c_1}, P_{N^2}, a_i^2, ∑_{i=1}^{N}.\n"
+        "- Keep `foo_1` and `x^2` verbatim inside code, plus snake_case and abc100_c.\n"
+        "- Escape XSS: x_{<script>alert(1)</script>}."
+    )
+    html = str(render_prose_html(raw))
+    assert "a = {a<sub>1</sub>, a<sub>2</sub>, ..., a<sub>N</sub>}" in html
+    assert "3 × 10<sup>5</sup>" in html
+    assert "10<sup>-5</sup>" in html
+    assert "q<sub>i</sub>=min(p<sub>i-1</sub>,p<sub>i</sub>)" in html
+    assert "p<sub>0</sub>=p<sub>N</sub>" in html
+    assert "P<sub>1,c<sub>1</sub></sub>" in html
+    assert "P<sub>N<sup>2</sup></sub>" in html
+    assert "a<sub>i</sub><sup>2</sup>" in html
+    assert "∑<sub>i=1</sub><sup>N</sup>" in html
+    assert "<code>foo_1</code>" in html
+    assert "<code>x^2</code>" in html
+    assert "snake_case" in html and "<sub>" not in html.split("snake_case")[0][-10:]
+    assert "abc100_c" in html
+    assert "<script>" not in html
+    assert "x<sub>&lt;script&gt;alert(1)&lt;/script&gt;</sub>" in html
+
+    # Delimited KaTeX must NEVER be converted to <sub>/<sup>
+    katex_html = str(render_prose_html("Given $$$a_1, p_{i-1}, 10^5$$$."))
+    assert "$$$a_1, p_{i-1}, 10^5$$$" in katex_html
+    assert "<sub>" not in katex_html
+    assert "<sup>" not in katex_html

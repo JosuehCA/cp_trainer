@@ -89,6 +89,14 @@ _BARE_LATEX_CASES_RE = re.compile(r"\\begin\{cases\}(.*?)\\end\{cases\}", re.DOT
 _BARE_LATEX_ENV_WRAPPER_RE = re.compile(r"\\(?:begin|end)\{(?:eqnarray\*?|align\*?|equation\*?)\}")
 _BARE_LATEX_SINGLE_TILDE_RE = re.compile(r"(?<![\s~])~(?![\s~])")
 _DOUBLE_ESCAPED_KATEX_PAREN_RE = re.compile(r"\\\\\((.+?)\\\\\)", re.DOTALL)
+_BRACED_SUB_RE = re.compile(r"([A-Za-z0-9)\]|∑∏]|</su[bp]>)_\{([^{}]+)\}")
+_BRACED_SUP_RE = re.compile(r"([A-Za-z0-9)\]|∑∏]|</su[bp]>)\^\{([^{}]+)\}")
+_SIMPLE_SUB_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z]+)_(?:(\d+)(?![0-9_])|([A-Za-z])(?![A-Za-z0-9_]))"
+)
+_SIMPLE_SUP_RE = re.compile(
+    r"([A-Za-z0-9)\]|]|</sub>)\^(?:(\d+)(?![0-9_])|([A-Za-z])(?![A-Za-z0-9_]))"
+)
 _SIMPLE_FRAC_TOKEN_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _PICTURE_NOTE_LINE_RE = re.compile(
     r"^\s*(?:(?:the\s+)?picture\s+(?:for|from)|here\s+is\s+the\s+picture|and\s+here\s+is\s+the\s+picture|"
@@ -201,11 +209,35 @@ def _clean_bare_latex(text: str) -> str:
     return cleaned
 
 
-def _format_inline_safe(raw_line: str) -> str:
-    """HTML-escape a line safely, converting inline `code` spans while leaving $$$ math intact."""
+def _format_bare_scripts_escaped(escaped: str) -> str:
+    """Render bare math subscripts/superscripts as <sub>/<sup> on already HTML-escaped text."""
+    if "_" not in escaped and "^" not in escaped:
+        return escaped
+    text = escaped
+    for _ in range(2):
+        prev = text
+        text = _BRACED_SUB_RE.sub(r"\1<sub>\2</sub>", text)
+        text = _BRACED_SUP_RE.sub(r"\1<sup>\2</sup>", text)
+        if text == prev:
+            break
+    text = _SIMPLE_SUB_RE.sub(lambda m: f"{m.group(1)}<sub>{m.group(2) or m.group(3)}</sub>", text)
+    text = _SIMPLE_SUP_RE.sub(lambda m: f"{m.group(1)}<sup>{m.group(2) or m.group(3)}</sup>", text)
+    return text
+
+
+def _format_inline_safe(raw_line: str, *, format_scripts: bool = False) -> str:
+    """HTML-escape a line safely, converting inline `code` spans and optional bare math scripts."""
     escaped = escape(raw_line)
-    # Only convert backtick spans that do not span math delimiters
-    return _INLINE_CODE_RE.sub(lambda m: f"<code>{m.group(1)}</code>", escaped)
+    parts = _INLINE_CODE_RE.split(escaped)
+    out: list[str] = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            out.append(f"<code>{part}</code>")
+        elif format_scripts:
+            out.append(_format_bare_scripts_escaped(part))
+        else:
+            out.append(part)
+    return "".join(out)
 
 
 def render_prose_html(raw_text: str) -> SafeString:
@@ -213,6 +245,7 @@ def render_prose_html(raw_text: str) -> SafeString:
     if not raw_text or not raw_text.strip():
         return mark_safe("")
     normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
+    format_scripts = not _has_katex_delimiters(normalized)
     lines = normalized.split("\n")
 
     html_parts: list[str] = []
@@ -221,13 +254,18 @@ def render_prose_html(raw_text: str) -> SafeString:
 
     def flush_paragraph() -> None:
         if paragraph_lines:
-            joined = "<br>".join(_format_inline_safe(ln) for ln in paragraph_lines)
+            joined = "<br>".join(
+                _format_inline_safe(ln, format_scripts=format_scripts) for ln in paragraph_lines
+            )
             html_parts.append(f"<p>{joined}</p>")
             paragraph_lines.clear()
 
     def flush_bullets() -> None:
         if bullet_items:
-            items_html = "".join(f"<li>{_format_inline_safe(item)}</li>" for item in bullet_items)
+            items_html = "".join(
+                f"<li>{_format_inline_safe(item, format_scripts=format_scripts)}</li>"
+                for item in bullet_items
+            )
             html_parts.append(f"<ul>{items_html}</ul>")
             bullet_items.clear()
 

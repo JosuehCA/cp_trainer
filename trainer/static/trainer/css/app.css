@@ -623,6 +623,12 @@ a:focus-visible {
   border: 1px solid rgba(48, 54, 61, 0.8);
 }
 
+.statement-prose sub,
+.statement-prose sup {
+  font-size: 0.74em;
+  line-height: 0;
+}
+
 .statement-subblock {
   margin-top: 0.85rem;
   padding-top: 0.75rem;
