@@ -10,13 +10,17 @@ from trainer.ingestion import (
     CODE_CONTESTS_CF_COLUMNS,
     _build_kenkoooo_title_indexes,
     backfill_cf_from_code_contests,
+    backfill_images_from_mmcode,
     fetch_kenkoooo_metadata,
     iter_hf_parquet_rows,
     iter_jsonl_file,
+    iter_mmcode_local_file,
+    iter_mmcode_zip_entries_remote,
     parse_atcoder_code_contests_row,
     parse_open_r1_cf_row,
     upsert_source_problems,
 )
+from trainer.models import SourceProblem
 
 
 class Command(BaseCommand):
@@ -25,9 +29,12 @@ class Command(BaseCommand):
     def add_arguments(self, parser) -> None:
         parser.add_argument(
             "--source",
-            choices=["codeforces", "codeforces-notes", "atcoder", "all"],
+            choices=["codeforces", "codeforces-notes", "atcoder", "images", "all"],
             default="all",
-            help="Which platform(s) to ingest (codeforces-notes repairs CF notes/statements from deepmind/code_contests).",
+            help=(
+                "Which platform(s) to ingest (codeforces-notes repairs CF notes/statements from "
+                "deepmind/code_contests; images backfills diagram URLs from likaixin/MMCode)."
+            ),
         )
         parser.add_argument(
             "--limit",
@@ -46,6 +53,12 @@ class Command(BaseCommand):
             type=str,
             default="",
             help="Optional local JSONL file of deepmind/code_contests rows.",
+        )
+        parser.add_argument(
+            "--mmcode-file",
+            type=str,
+            default="",
+            help="Optional local likaixin/MMCode .zip, .jsonl.gz, or .jsonl archive.",
         )
 
     def handle(self, *args, **options) -> None:
@@ -135,6 +148,30 @@ class Command(BaseCommand):
                 total_created += c
                 total_updated += u
             self.stdout.write(f"AtCoder batch complete.")
+
+        if source in ("images", "all"):
+            mmcode_file = options["mmcode_file"]
+            if mmcode_file:
+                path = Path(mmcode_file)
+                if not path.is_file():
+                    raise CommandError(f"MMCode file not found: {path}")
+                mm_entries = iter_mmcode_local_file(path)
+            else:
+                target_ids = set(
+                    SourceProblem.objects.filter(is_eligible=True).values_list(
+                        "external_id", flat=True
+                    )
+                )
+                self.stdout.write(
+                    f"Fetching matching MMCode diagram metadata via HTTP Range requests "
+                    f"(scanning against {len(target_ids)} eligible problems)..."
+                )
+                mm_entries = iter_mmcode_zip_entries_remote(target_ids)
+            cf_imgs, ac_imgs = backfill_images_from_mmcode(mm_entries)
+            self.stdout.write(
+                f"MMCode image backfill: {cf_imgs} CF sample notes updated, "
+                f"{ac_imgs} AtCoder statements updated."
+            )
 
         self.stdout.write(
             self.style.SUCCESS(

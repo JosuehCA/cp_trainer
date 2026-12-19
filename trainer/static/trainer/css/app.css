@@ -629,6 +629,23 @@ a:focus-visible {
   line-height: 0;
 }
 
+.problem-figure {
+  margin: 0.65rem 0;
+  padding: 0.6rem;
+  border-radius: var(--radius-sm);
+  background: #ffffff;
+  border: 1px solid var(--border);
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+
+.problem-figure img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
 .statement-subblock {
   margin-top: 0.85rem;
   padding-top: 0.75rem;

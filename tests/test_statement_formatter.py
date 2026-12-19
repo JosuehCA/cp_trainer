@@ -254,3 +254,100 @@ def test_render_prose_html_formats_bare_math_subscripts_and_superscripts_safely(
     assert "$$$a_1, p_{i-1}, 10^5$$$" in katex_html
     assert "<sub>" not in katex_html
     assert "<sup>" not in katex_html
+
+
+def test_render_prose_html_renders_allowlisted_diagrams_and_rejects_untrusted_urls():
+    cf_url = "https://espresso.codeforces.com/abc123_def.png"
+    ac_url = "https://img.atcoder.jp/abc054/a_b_1.png"
+    raw = (
+        f"First example:\n\n![diagram]({cf_url})\n\n"
+        f"- Bullet intro ![Sample graph]({ac_url}) after text\n\n"
+        "Blocked: ![x](https://evil.example/a.png) ![y](javascript:alert(1)) "
+        "![z](data:image/png;base64,AAA) ![http](http://espresso.codeforces.com/a.png) "
+        '<img src="https://espresso.codeforces.com/raw.png">'
+    )
+    html = str(render_prose_html(raw))
+
+    # Allowlisted CF & AtCoder URLs render as <figure class="problem-figure"><img ...></figure>
+    assert (
+        '<figure class="problem-figure">'
+        f'<img src="{cf_url}" alt="Problem diagram" loading="lazy" decoding="async" referrerpolicy="no-referrer">'
+        "</figure>"
+    ) in html
+    assert (
+        '<figure class="problem-figure">'
+        f'<img src="{ac_url}" alt="Sample graph" loading="lazy" decoding="async" referrerpolicy="no-referrer">'
+        "</figure>"
+    ) in html
+    # <figure> is block-level, never nested inside <p>
+    assert "<p><figure" not in html
+    assert "</figure></p>" not in html
+    # Underscores in image URLs must never be mangled into <sub>
+    assert "abc123<sub>" not in html
+    assert "a<sub>b</sub>" not in html
+
+    # Non-allowlisted / non-HTTPS / raw HTML img tags must never emit <img>
+    assert "evil.example" in html
+    assert 'src="https://evil.example' not in html
+    assert 'src="javascript:' not in html
+    assert 'src="data:' not in html
+    assert 'src="http://espresso.codeforces.com' not in html
+    assert "&lt;img src=" in html
+    assert html.count("<img ") == 2
+
+
+def test_format_source_problem_strips_unrecovered_image_placeholders_and_keeps_diagrams():
+    # Case 1: Mixed unrecovered <image> caption + valid prose (reproduces screenshot bug)
+    sp_mixed = SourceProblem(
+        external_id="cf:1402A",
+        platform=SourceProblem.Platform.CODEFORCES,
+        title="Fancy Fence",
+        url="https://codeforces.com/problemset/problem/1402/A",
+        statement="Find the number of fancy rectangles.",
+        constraints_text="",
+        sample_note=(
+            "<image> The first test case of the example\n\n"
+            'It can be shown that the answer for the second test case of the example is "NO".'
+        ),
+        reference_solution="Editorial",
+        normalized_difficulty=2300,
+    )
+    formatted_mixed = format_source_problem(sp_mixed)
+    note_html = str(formatted_mixed.sample_note_html)
+    assert "image" not in note_html.lower()
+    assert "first test case" not in note_html.lower()
+    assert "second test case of the example is &quot;NO&quot;." in note_html
+
+    # Case 2: Dangling intro + <image> only -> note collapses cleanly to empty
+    sp_only = SourceProblem(
+        external_id="cf:1163C2",
+        platform=SourceProblem.Platform.CODEFORCES,
+        title="Power Transmission",
+        url="https://codeforces.com/problemset/problem/1163/C2",
+        statement="Statement.",
+        constraints_text="",
+        sample_note="In the first example:\n\n<image>",
+        reference_solution="Editorial",
+        normalized_difficulty=1900,
+    )
+    assert str(format_source_problem(sp_only).sample_note_html) == ""
+
+    # Case 3: Recovered diagram in picture-caption note IS rendered (not treated as picture-only)
+    diagram_url = "https://espresso.codeforces.com/deadbeef.png"
+    sp_recovered = SourceProblem(
+        external_id="cf:1324F",
+        platform=SourceProblem.Platform.CODEFORCES,
+        title="Maximum White Subtree",
+        url="https://codeforces.com/problemset/problem/1324/F",
+        statement=f"Tree problem with diagram ![diagram]({diagram_url}) and $$$n$$$ nodes.",
+        constraints_text="",
+        sample_note=f"The picture for the first example:\n\n![diagram]({diagram_url})",
+        reference_solution="Editorial",
+        normalized_difficulty=1800,
+    )
+    assert is_picture_only_note(sp_recovered.sample_note) is False
+    formatted_rec = format_source_problem(sp_recovered)
+    assert f'src="{diagram_url}"' in str(formatted_rec.sample_note_html)
+    assert f'src="{diagram_url}"' in str(formatted_rec.statement_html)
+    assert "espresso.codeforces.com" not in formatted_rec.preview_text
+    assert "![" not in formatted_rec.preview_text

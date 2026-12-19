@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import gzip
+import html as html_lib
 import json
 import re
+import struct
+import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -14,12 +20,13 @@ from trainer.problem_bank import (
     normalize_atcoder_difficulty,
     normalize_topics,
 )
-from trainer.statement_formatter import is_picture_only_note
+from trainer.statement_formatter import is_allowed_image_url, is_picture_only_note
 
 HF_ROWS_API = "https://datasets-server.huggingface.co/rows"
 HF_PARQUET_API = "https://datasets-server.huggingface.co/parquet"
 KENKOOOO_PROBLEMS_URL = "https://kenkoooo.com/atcoder/resources/problems.json"
 KENKOOOO_MODELS_URL = "https://kenkoooo.com/atcoder/resources/problem-models.json"
+MMCODE_ZIP_URL = "https://huggingface.co/datasets/likaixin/MMCode/resolve/main/mmcode_original_files.zip"
 
 CF_PARQUET_COLUMNS = (
     "contest_id",
@@ -41,12 +48,28 @@ CODE_CONTESTS_CF_COLUMNS = ("source", "name", "description")
 
 MAX_STORED_SAMPLES = 4
 MAX_SAMPLE_CHARS = 2000
-MAX_SAMPLE_NOTE_CHARS = 3000
+MAX_SAMPLE_NOTE_CHARS = 4500
 
 _CODE_CONTESTS_CF_NAME_RE = re.compile(r"^(\d+)_([A-Za-z0-9]+)\.")
 _CODE_CONTESTS_NOTE_RE = re.compile(r"(?:^|\n)Note[ \t]*\n+(.*)\Z", re.DOTALL)
 _CODE_CONTESTS_INPUT_HEAD_RE = re.compile(r"(?:^|\n)Input[ \t]*\n+")
 _BROKEN_DOUBLE_LIST_RE = re.compile(r"(?:^|\n)- [^\n]+\n\n- ")
+_HTML_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_HTML_IMG_SRC_RE = re.compile(r'src=["\']([^"\']+)["\']', re.IGNORECASE)
+_MMCODE_MD_IMG_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+_MMCODE_NUM_FILE_RE = re.compile(r"/(\d+)\.[^/]+$")
+_MMCODE_CF_PID_RE = re.compile(r"^cf_(\d+)_([A-Za-z0-9]+)$", re.IGNORECASE)
+_MMCODE_AC_PID_RE = re.compile(r"^ac_([a-z0-9_]+)$", re.IGNORECASE)
+_MMCODE_CF_URL_RE = re.compile(
+    r"codeforces\.com/(?:problemset/problem|contest)/(\d+)/(?:problem/)?([A-Za-z0-9]+)",
+    re.IGNORECASE,
+)
+_MMCODE_AC_URL_RE = re.compile(r"atcoder\.jp/contests/[^/]+/tasks/([a-z0-9_]+)", re.IGNORECASE)
+_MMCODE_ZIP_CF_ENTRY_RE = re.compile(
+    r"(?:^|/)cf_(\d+)_([A-Za-z0-9]+)/data\.json$", re.IGNORECASE
+)
+_MMCODE_ZIP_AC_ENTRY_RE = re.compile(r"(?:^|/)ac_([a-z0-9_]+)/data\.json$", re.IGNORECASE)
+_UNRECOVERED_IMG_TAG_RE = re.compile(r"<image\s*/?>", re.IGNORECASE)
 
 _ATCODER_TASK_RE = re.compile(r"\b([a-z0-9]+_[a-z0-9_]+)\b", re.IGNORECASE)
 _CODE_CONTESTS_PREFIX_RE = re.compile(r"^p\d+\s+", re.IGNORECASE)
@@ -95,7 +118,12 @@ def clean_sample_note(raw_note: Any) -> str:
     if is_picture_only_note(text):
         return ""
     if len(text) > MAX_SAMPLE_NOTE_CHARS:
-        text = text[:MAX_SAMPLE_NOTE_CHARS].rstrip() + "..."
+        cut = text[:MAX_SAMPLE_NOTE_CHARS]
+        # Avoid slicing in the middle of an inline ![diagram](https://...) token
+        last_img_open = cut.rfind("![")
+        if last_img_open != -1 and ")" not in cut[last_img_open:]:
+            cut = cut[:last_img_open]
+        text = cut.rstrip() + "..."
     return text
 
 
@@ -580,3 +608,303 @@ def fetch_kenkoooo_metadata(
         str(k).lower(): v for k, v in models_resp.json().items() if isinstance(v, dict)
     }
     return models_by_id, problems_by_id
+
+
+def _normalize_upstream_image_url(raw_src: str, *, platform: str) -> str:
+    src = html_lib.unescape(str(raw_src or "")).strip()
+    if not src:
+        return ""
+    if src.startswith("//"):
+        src = f"https:{src}"
+    elif src.startswith("/"):
+        if platform == SourceProblem.Platform.CODEFORCES:
+            src = f"https://codeforces.com{src}"
+        elif platform == SourceProblem.Platform.ATCODER:
+            src = f"https://atcoder.jp{src}"
+    else:
+        if platform == SourceProblem.Platform.ATCODER:
+            legacy_ac = re.match(
+                r"^https?://[a-z0-9_-]+\.contest\.atcoder\.jp/img/(.+)$",
+                src,
+                re.IGNORECASE,
+            )
+            if legacy_ac:
+                src = f"https://img.atcoder.jp/{legacy_ac.group(1)}"
+        if src.startswith("http://"):
+            upgraded = "https://" + src[len("http://") :]
+            if is_allowed_image_url(upgraded):
+                src = upgraded
+    return src
+
+
+def extract_mmcode_image_urls(raw_html: str, *, platform: str) -> list[str]:
+    """Extract ordered diagram image URLs from an MMCode raw_problem HTML blob."""
+    search_html = str(raw_html or "")
+    if not search_html:
+        return []
+    if platform == SourceProblem.Platform.ATCODER:
+        lower = search_html.lower()
+        en_idx = lower.find('class="lang-en"')
+        if en_idx == -1:
+            en_idx = lower.find("class='lang-en'")
+        if en_idx != -1:
+            ja_after = lower.find('class="lang-ja"', en_idx)
+            if ja_after == -1:
+                ja_after = lower.find("class='lang-ja'", en_idx)
+            search_html = search_html[en_idx:ja_after] if ja_after != -1 else search_html[en_idx:]
+
+    urls: list[str] = []
+    for tag in _HTML_IMG_TAG_RE.findall(search_html):
+        src_match = _HTML_IMG_SRC_RE.search(tag)
+        if not src_match:
+            continue
+        url = _normalize_upstream_image_url(src_match.group(1), platform=platform)
+        if not url:
+            continue
+        lowered = url.lower()
+        if platform == SourceProblem.Platform.ATCODER and (
+            "atcoder.png" in lowered or "favicon" in lowered
+        ):
+            continue
+        urls.append(url)
+    return urls
+
+
+def resolve_mmcode_markdown_images(markdown_text: str, ordered_urls: list[str]) -> str:
+    """Replace MMCode local image markdown references with verified 1-based allowlisted CDN URLs."""
+    if not markdown_text:
+        return ""
+
+    def _replace(match: re.Match[str]) -> str:
+        ref = match.group(2).strip()
+        if is_allowed_image_url(ref):
+            return f"![diagram]({ref})"
+        num_match = _MMCODE_NUM_FILE_RE.search(ref)
+        if num_match:
+            idx = int(num_match.group(1))
+            if 1 <= idx <= len(ordered_urls) and is_allowed_image_url(ordered_urls[idx - 1]):
+                return f"![diagram]({ordered_urls[idx - 1]})"
+        return ""
+
+    return _MMCODE_MD_IMG_RE.sub(_replace, markdown_text)
+
+
+def _extract_mmcode_identity(entry: dict[str, Any]) -> tuple[str, str] | None:
+    pid = str(entry.get("problem_id") or "").strip()
+    url = str(entry.get("url") or "").strip()
+    source = str(entry.get("source") or "").strip().lower()
+
+    m_cf = _MMCODE_CF_PID_RE.match(pid)
+    if m_cf:
+        return f"cf:{m_cf.group(1)}{m_cf.group(2).upper()}", SourceProblem.Platform.CODEFORCES
+
+    m_ac = _MMCODE_AC_PID_RE.match(pid)
+    if m_ac:
+        return f"ac:{m_ac.group(1).lower()}", SourceProblem.Platform.ATCODER
+
+    m_cf_url = _MMCODE_CF_URL_RE.search(url)
+    if m_cf_url:
+        return (
+            f"cf:{m_cf_url.group(1)}{m_cf_url.group(2).upper()}",
+            SourceProblem.Platform.CODEFORCES,
+        )
+
+    m_ac_url = _MMCODE_AC_URL_RE.search(url)
+    if m_ac_url:
+        return f"ac:{m_ac_url.group(1).lower()}", SourceProblem.Platform.ATCODER
+
+    cid = str(entry.get("contest_id") or "").strip()
+    idx = str(entry.get("problem_index") or "").strip().upper()
+    if (source == "codeforces" or cid.isdigit()) and cid and idx:
+        return f"cf:{cid}{idx}", SourceProblem.Platform.CODEFORCES
+
+    return None
+
+
+def parse_mmcode_patch(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """Build a deterministic diagram backfill patch from a single MMCode entry."""
+    identity = _extract_mmcode_identity(entry)
+    if identity is None:
+        return None
+    external_id, platform = identity
+    raw_html = str(entry.get("raw_problem") or "")
+    ordered_urls = extract_mmcode_image_urls(raw_html, platform=platform)
+
+    if platform == SourceProblem.Platform.CODEFORCES:
+        raw_note = str(entry.get("note") or "").strip()
+        if not raw_note:
+            return None
+        resolved_note = clean_sample_note(resolve_mmcode_markdown_images(raw_note, ordered_urls))
+        if not any(
+            is_allowed_image_url(m.group(2)) for m in _MMCODE_MD_IMG_RE.finditer(resolved_note)
+        ):
+            return None
+        return {
+            "external_id": external_id,
+            "platform": platform,
+            "sample_note": resolved_note,
+        }
+
+    valid_urls = [u for u in ordered_urls if is_allowed_image_url(u)]
+    if not valid_urls:
+        return None
+    return {
+        "external_id": external_id,
+        "platform": platform,
+        "image_urls": valid_urls,
+    }
+
+
+def _replace_statement_image_placeholders(statement: str, image_urls: list[str]) -> str:
+    idx = 0
+
+    def _sub(match: re.Match[str]) -> str:
+        nonlocal idx
+        if idx < len(image_urls):
+            url = image_urls[idx]
+            idx += 1
+            return f"![diagram]({url})"
+        return match.group(0)
+
+    return _UNRECOVERED_IMG_TAG_RE.sub(_sub, statement)
+
+
+def backfill_images_from_mmcode(
+    entries: Iterable[dict[str, Any]],
+    *,
+    include_atcoder_statements: bool = True,
+) -> tuple[int, int]:
+    """Backfill verified CF sample_note diagrams and AtCoder statement diagrams from MMCode entries."""
+    existing_by_id = {
+        sp.external_id: sp
+        for sp in SourceProblem.objects.filter(is_eligible=True).only(
+            "id", "external_id", "platform", "statement", "sample_note"
+        )
+    }
+    cf_updated = 0
+    ac_updated = 0
+
+    for entry in entries:
+        patch = parse_mmcode_patch(entry)
+        if patch is None:
+            continue
+        sp = existing_by_id.get(patch["external_id"])
+        if sp is None:
+            continue
+
+        if (
+            patch["platform"] == SourceProblem.Platform.CODEFORCES
+            and sp.platform == SourceProblem.Platform.CODEFORCES
+        ):
+            new_note = patch["sample_note"]
+            if new_note and new_note != sp.sample_note:
+                sp.sample_note = new_note
+                sp.save(update_fields=["sample_note"])
+                cf_updated += 1
+        elif (
+            include_atcoder_statements
+            and patch["platform"] == SourceProblem.Platform.ATCODER
+            and sp.platform == SourceProblem.Platform.ATCODER
+            and _UNRECOVERED_IMG_TAG_RE.search(sp.statement or "")
+        ):
+            new_stmt = _replace_statement_image_placeholders(sp.statement, patch["image_urls"])
+            if new_stmt != sp.statement:
+                sp.statement = new_stmt
+                sp.save(update_fields=["statement"])
+                ac_updated += 1
+
+    return cf_updated, ac_updated
+
+
+def _mmcode_zip_path_to_external_id(path: str) -> str | None:
+    m_cf = _MMCODE_ZIP_CF_ENTRY_RE.search(path)
+    if m_cf:
+        return f"cf:{m_cf.group(1)}{m_cf.group(2).upper()}"
+    m_ac = _MMCODE_ZIP_AC_ENTRY_RE.search(path)
+    if m_ac:
+        return f"ac:{m_ac.group(1).lower()}"
+    return None
+
+
+def iter_mmcode_local_file(path: Path) -> Iterator[dict[str, Any]]:
+    """Read MMCode entries from a local .zip, .jsonl.gz, or .jsonl archive."""
+    name_lower = path.name.lower()
+    if name_lower.endswith(".zip"):
+        with zipfile.ZipFile(path, "r") as zf:
+            for info in zf.infolist():
+                if info.filename.endswith("/data.json") or info.filename == "data.json":
+                    if _mmcode_zip_path_to_external_id(info.filename) is None:
+                        continue
+                    with zf.open(info, "r") as fh:
+                        yield json.loads(fh.read().decode("utf-8"))
+        return
+    if name_lower.endswith(".gz"):
+        with gzip.open(path, "rt", encoding="utf-8") as handle:
+            for line in handle:
+                stripped = line.strip()
+                if stripped:
+                    yield json.loads(stripped)
+        return
+    yield from iter_jsonl_file(path)
+
+
+def iter_mmcode_zip_entries_remote(
+    target_external_ids: set[str],
+    *,
+    zip_url: str = MMCODE_ZIP_URL,
+    timeout: float = 30.0,
+    max_workers: int = 6,
+) -> Iterator[dict[str, Any]]:
+    """Fetch only matching data.json entries from MMCode's remote ZIP via HTTP Range requests."""
+    if not target_external_ids:
+        return
+    headers = {"User-Agent": "cp-trainer-ingest/1.0"}
+    with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
+        head = client.head(zip_url)
+        head.raise_for_status()
+        total_size = int(head.headers["content-length"])
+
+        tail_start = max(0, total_size - 65536)
+        tail = client.get(zip_url, headers={"Range": f"bytes={tail_start}-{total_size - 1}"})
+        tail.raise_for_status()
+        eocd_pos = tail.content.rfind(b"PK\x05\x06")
+        if eocd_pos == -1:
+            raise ValueError("Could not locate ZIP End-of-Central-Directory record.")
+        _, _, _, _, cd_size, cd_offset = struct.unpack_from("<HHHHII", tail.content, eocd_pos + 4)
+
+        cd_resp = client.get(
+            zip_url, headers={"Range": f"bytes={cd_offset}-{cd_offset + cd_size - 1}"}
+        )
+        cd_resp.raise_for_status()
+        cd_data = cd_resp.content
+
+        targets: list[tuple[str, int, int, int]] = []
+        pos = 0
+        while pos < len(cd_data) and cd_data[pos : pos + 4] == b"PK\x01\x02":
+            comp_method = struct.unpack_from("<H", cd_data, pos + 10)[0]
+            comp_size = struct.unpack_from("<I", cd_data, pos + 20)[0]
+            fname_len, extra_len, comment_len = struct.unpack_from("<HHH", cd_data, pos + 28)
+            local_off = struct.unpack_from("<I", cd_data, pos + 42)[0]
+            fname = cd_data[pos + 46 : pos + 46 + fname_len].decode("utf-8", errors="ignore")
+            pos += 46 + fname_len + extra_len + comment_len
+
+            ext_id = _mmcode_zip_path_to_external_id(fname)
+            if ext_id and ext_id in target_external_ids:
+                targets.append((fname, local_off, comp_size, comp_method))
+
+        def _fetch_one(item: tuple[str, int, int, int]) -> dict[str, Any] | None:
+            fname, local_off, comp_size, comp_method = item
+            end_byte = min(total_size - 1, local_off + 30 + len(fname) + 512 + comp_size)
+            resp = client.get(zip_url, headers={"Range": f"bytes={local_off}-{end_byte}"})
+            resp.raise_for_status()
+            raw = resp.content
+            fn_len, ex_len = struct.unpack_from("<HH", raw, 26)
+            start = 30 + fn_len + ex_len
+            payload = raw[start : start + comp_size]
+            body = payload if comp_method == 0 else zlib.decompress(payload, -zlib.MAX_WBITS)
+            return json.loads(body.decode("utf-8"))
+
+        with ThreadPoolExecutor(max_workers=max(1, max_workers)) as pool:
+            for item_data in pool.map(_fetch_one, targets):
+                if item_data is not None:
+                    yield item_data

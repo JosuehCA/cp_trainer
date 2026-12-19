@@ -1,9 +1,16 @@
 from __future__ import annotations
 
 import json
+import re
 
 from trainer.config import ALLOWED_TOPICS, MAX_ATTEMPTS
 from trainer.models import Puzzle, SourceProblem
+
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)\s]+\)")
+
+
+def _strip_images_for_prompt(text: str) -> str:
+    return _MD_IMAGE_RE.sub("[diagram]", text or "")
 
 
 def _format_samples_for_prompt(sample_tests: list[dict[str, str]] | None) -> str:
@@ -23,7 +30,7 @@ def _format_source_context(source: SourceProblem) -> str:
         f"Source Problem: {source.title} ({source.external_id})\n"
         f"Platform: {source.platform} | Difficulty: {source.platform_badge}\n"
         f"Existing Tags: {', '.join(source.topics) if source.topics else '(none)'}\n\n"
-        f"Official Statement:\n{source.statement[:4500]}\n\n"
+        f"Official Statement:\n{_strip_images_for_prompt(source.statement)[:4500]}\n\n"
         f"Input/Output & Constraints:\n{source.constraints_text[:1500] or '(see statement)'}\n\n"
         f"Official Sample Test Cases:\n{samples_block}\n\n"
         f"Reference Editorial / Accepted Solution:\n{source.reference_solution[:5000]}"
@@ -162,7 +169,7 @@ def build_coach_prompts(
     )
     user_prompt = (
         f"Attempt {attempt_number} of {MAX_ATTEMPTS}\n\n"
-        f"Official Problem Statement ({src.title}):\n{src.statement[:4500]}\n\n"
+        f"Official Problem Statement ({src.title}):\n{_strip_images_for_prompt(src.statement)[:4500]}\n\n"
         f"Input/Output & Constraints:\n{src.constraints_text[:1500] or '(see statement)'}\n\n"
         f"Official Sample Test Cases:\n{samples_block}\n\n"
         f"{existing_tags_section}"

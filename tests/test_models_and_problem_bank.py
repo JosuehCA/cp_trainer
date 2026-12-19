@@ -59,6 +59,7 @@ def test_cf_to_atcoder_difficulty_inverts_normalization():
 def test_is_text_only_problem_rejects_images_and_interactive():
     assert is_text_only_problem("There are N cakes on a table.", ["dp"]) is True
     assert is_text_only_problem("See figure <img src='a.png'>", ["dp"]) is False
+    assert is_text_only_problem("See <image> below.", ["dp"]) is False
     assert is_text_only_problem(r"Shown in \includegraphics{g.png}", []) is False
     assert is_text_only_problem("This is an interactive problem.", ["interactive"]) is False
     assert is_text_only_problem("Normal statement.", ["interactive"]) is False

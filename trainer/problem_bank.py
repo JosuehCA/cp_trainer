@@ -23,7 +23,7 @@ PlatformChoice = Literal["both", "codeforces", "atcoder"]
 BandChoice = Literal["rated", "all", "warmup", "club_core", "contest_solid", "hard", "custom"]
 
 _IMAGE_PATTERNS = re.compile(
-    r"(<img\b|\\includegraphics\b|!\[[^\]]*\]\([^)]+\)|see the (?:picture|figure|diagram|image))",
+    r"(<img\b|<image\b|\\includegraphics\b|!\[[^\]]*\]\([^)]+\)|see the (?:picture|figure|diagram|image))",
     re.IGNORECASE,
 )
 _INTERACTIVE_PATTERNS = re.compile(

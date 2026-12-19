@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
 from django.core.management import call_command
 
 from trainer.ingestion import (
     backfill_cf_from_code_contests,
+    backfill_images_from_mmcode,
+    extract_mmcode_image_urls,
     map_cf_tags,
     parse_atcoder_code_contests_row,
     parse_code_contests_cf_patch,
     parse_open_r1_cf_row,
+    resolve_mmcode_markdown_images,
     upsert_source_problems,
 )
 from trainer.models import SourceProblem
@@ -336,3 +340,110 @@ def test_ingest_management_command_reads_local_cf_jsonl(db, tmp_path: Path):
     obj = SourceProblem.objects.get(external_id="cf:1999C")
     assert obj.topics == ["greedy", "sortings"]
     assert obj.normalized_difficulty == 800
+
+
+def test_mmcode_url_extraction_and_1based_markdown_resolution():
+    # CF problem with an earlier tex-formula <img> at index 1 and two diagram PNGs at 2 and 3
+    cf_html = (
+        '<div class="problem-statement">'
+        '<img class="tex-formula" src="https://espresso.codeforces.com/formula1.png">'
+        '<div class="note">'
+        '<img src="//espresso.codeforces.com/diag2.png">'
+        '<img src="/predownloaded/diag3.png">'
+        "</div></div>"
+    )
+    cf_urls = extract_mmcode_image_urls(cf_html, platform=SourceProblem.Platform.CODEFORCES)
+    assert cf_urls == [
+        "https://espresso.codeforces.com/formula1.png",
+        "https://espresso.codeforces.com/diag2.png",
+        "https://codeforces.com/predownloaded/diag3.png",
+    ]
+    resolved = resolve_mmcode_markdown_images(
+        "Case 1:\n![image](images/cf_667_A/2.png)\nCase 2:\n![image](images/cf_667_A/3.png)\n"
+        "Bad:\n![evil](https://evil.example/x.png)",
+        cf_urls,
+    )
+    assert "![diagram](https://espresso.codeforces.com/diag2.png)" in resolved
+    assert "![diagram](https://codeforces.com/predownloaded/diag3.png)" in resolved
+    assert "evil.example" not in resolved
+
+    # AtCoder HTML scopes to lang-en, filters site logo, and normalizes relative & legacy contest URLs
+    ac_html = (
+        '<img src="https://img.atcoder.jp/assets/atcoder.png">'
+        '<span class="lang-ja"><img src="/img/abc054/ja_only.png"></span>'
+        '<span class="lang-en">'
+        '<img src="/img/abc054/en_diagram.png">'
+        '<img src="http://img.atcoder.jp/abc054/en_diagram_2.png">'
+        '<img src="http://arc059.contest.atcoder.jp/img/arc/059/E_sigmaf.gif">'
+        "</span>"
+    )
+    ac_urls = extract_mmcode_image_urls(ac_html, platform=SourceProblem.Platform.ATCODER)
+    assert ac_urls == [
+        "https://atcoder.jp/img/abc054/en_diagram.png",
+        "https://img.atcoder.jp/abc054/en_diagram_2.png",
+        "https://img.atcoder.jp/arc/059/E_sigmaf.gif",
+    ]
+
+
+def test_backfill_images_from_mmcode_and_ingest_command_zip_offline(
+    db, make_source_problem, tmp_path: Path
+):
+    cf_legacy = make_source_problem(
+        external_id="cf:1324F",
+        platform=SourceProblem.Platform.CODEFORCES,
+        sample_note="<image> The picture for the first example.",
+    )
+    cf_post1600 = make_source_problem(
+        external_id="cf:1900A",
+        platform=SourceProblem.Platform.CODEFORCES,
+        sample_note="In the first test case, the steps are shown below.",
+    )
+    ac_img = make_source_problem(
+        external_id="ac:abc054_c",
+        platform=SourceProblem.Platform.ATCODER,
+        statement="Count Hamiltonian paths starting at vertex 1.\n\n<image>\n\nConstraints\n2 <= N <= 8",
+    )
+
+    entries = {
+        "mmcode_dataset/cf_1324_F/data.json": {
+            "problem_id": "cf_1324_F",
+            "url": "https://codeforces.com/problemset/problem/1324/F",
+            "note": "In the first example, $$$n = 9$$$:\n\n![image](images/cf_1324_F/1.png)",
+            "raw_problem": '<img src="https://espresso.codeforces.com/c9bf2c66.png">',
+        },
+        "mmcode_dataset/cf_1900_A/data.json": {
+            "problem_id": "cf_1900_A",
+            "url": "https://codeforces.com/problemset/problem/1900/A",
+            "note": "In the first test case:\n\n![image](images/cf_1900_A/1.png)",
+            "raw_problem": '<img src="https://espresso.codeforces.com/fcc60cd6.png">',
+        },
+        "mmcode_dataset/ac_abc054_c/data.json": {
+            "problem_id": "ac_abc054_c",
+            "url": "https://atcoder.jp/contests/abc054/tasks/abc054_c",
+            "raw_problem": (
+                '<span class="lang-ja"><img src="/img/abc054/ja.png"></span>'
+                '<span class="lang-en"><img src="/img/abc054/en.png"></span>'
+            ),
+        },
+    }
+    zip_path = tmp_path / "mmcode_sample.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fname, payload in entries.items():
+            zf.writestr(fname, json.dumps(payload))
+
+    call_command("ingest", "--source", "images", "--mmcode-file", str(zip_path))
+
+    cf_legacy.refresh_from_db()
+    cf_post1600.refresh_from_db()
+    ac_img.refresh_from_db()
+
+    assert "![diagram](https://espresso.codeforces.com/c9bf2c66.png)" in cf_legacy.sample_note
+    assert "$$$n = 9$$$" in cf_legacy.sample_note
+    assert "<image>" not in cf_legacy.sample_note
+    assert "![diagram](https://espresso.codeforces.com/fcc60cd6.png)" in cf_post1600.sample_note
+    assert "![diagram](https://atcoder.jp/img/abc054/en.png)" in ac_img.statement
+    assert "<image>" not in ac_img.statement
+
+    # Re-running is idempotent (0 further updates)
+    cf_again, ac_again = backfill_images_from_mmcode(entries.values())
+    assert (cf_again, ac_again) == (0, 0)

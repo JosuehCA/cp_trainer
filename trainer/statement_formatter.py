@@ -2,16 +2,28 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from django.utils.html import escape
 from django.utils.safestring import SafeString, mark_safe
 
 from trainer.models import SourceProblem
 
+ALLOWED_IMAGE_HOSTS: frozenset[str] = frozenset(
+    {
+        "espresso.codeforces.com",
+        "codeforces.com",
+        "img.atcoder.jp",
+        "atcoder.jp",
+    }
+)
+
 _TIME_LIMIT_RE = re.compile(r"(?:^|\n)Time limit:\s*([^\n]+)", re.IGNORECASE)
 _MEMORY_LIMIT_RE = re.compile(r"(?:^|\n)Memory limit:\s*([^\n]+)", re.IGNORECASE)
 _OUTPUT_FORMAT_SPLIT_RE = re.compile(r"(?:^|\n)Output format:\s*\n", re.IGNORECASE)
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+_UNRECOVERED_IMAGE_TAG_RE = re.compile(r"<image\s*/?>", re.IGNORECASE)
 _BULLET_LINE_RE = re.compile(r"^\s*[-*•]\s+(.*)$")
 _ATCODER_SECTION_RE = re.compile(
     r"(?:^|\n)(Problem Statement|Constraints|Input|Output|Examples|Sample Input(?:\s*\d+)?)\s*\n",
@@ -99,10 +111,60 @@ _SIMPLE_SUP_RE = re.compile(
 )
 _SIMPLE_FRAC_TOKEN_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _PICTURE_NOTE_LINE_RE = re.compile(
-    r"^\s*(?:(?:the\s+)?picture\s+(?:for|from)|here\s+is\s+the\s+picture|and\s+here\s+is\s+the\s+picture|"
-    r"see\s+the\s+(?:picture|figure|image)|illustration\s+for)\b.*$",
+    r"^\s*(?:(?:(?:the\s+)?picture\s+(?:for|from)|here\s+is\s+the\s+picture|and\s+here\s+is\s+the\s+picture|"
+    r"see\s+the\s+(?:picture|figure|image)|illustration\s+for)\b.*|"
+    r".*?\b(?:shown\s+(?:on\s+the\s+pictures?|in\s+the\s+figures?|below)|depicted\s+in\s+the\s+figure|pictured\s+in\s+the\s+statement)\b.*)\s*$",
     re.IGNORECASE,
 )
+
+
+def is_allowed_image_url(url: str) -> bool:
+    """Return True iff url is a clean HTTPS link on an allowlisted CF/AtCoder diagram host."""
+    cleaned = (url or "").strip()
+    if not cleaned or any(ch.isspace() or ch in "\"'<>" for ch in cleaned):
+        return False
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() != "https":
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in ALLOWED_IMAGE_HOSTS:
+        return False
+    return bool(parsed.path and parsed.path != "/")
+
+
+def _has_allowed_markdown_image(text: str) -> bool:
+    return any(is_allowed_image_url(m.group(2)) for m in _MD_IMAGE_RE.finditer(text or ""))
+
+
+def _strip_unrecovered_image_placeholders(text: str) -> str:
+    """Drop broken literal <image> lines and any immediately preceding dangling intro/caption lines."""
+    if not text or not _UNRECOVERED_IMAGE_TAG_RE.search(text):
+        return text
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    kept: list[str] = []
+    for line in lines:
+        if _UNRECOVERED_IMAGE_TAG_RE.search(line):
+            while kept and not kept[-1].strip():
+                kept.pop()
+            if kept and (
+                kept[-1].strip().endswith(":")
+                or _PICTURE_NOTE_LINE_RE.match(kept[-1].strip())
+            ):
+                kept.pop()
+            continue
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    while kept and (
+        kept[-1].strip().endswith(":") and _PICTURE_NOTE_LINE_RE.match(kept[-1].strip())
+    ):
+        kept.pop()
+        while kept and not kept[-1].strip():
+            kept.pop()
+    non_empty = [ln.strip() for ln in kept if ln.strip()]
+    if len(non_empty) == 1 and non_empty[0].endswith(":"):
+        return ""
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
 @dataclass(frozen=True)
@@ -118,10 +180,15 @@ class FormattedProblemContent:
 
 
 def is_picture_only_note(text: str) -> bool:
-    """Return True if a sample note only contains broken picture captions with no text explanation."""
+    """Return True if a sample note only contains broken picture captions with no real text or diagrams."""
     if not text or not text.strip():
         return True
-    non_empty_lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if _has_allowed_markdown_image(text):
+        return False
+    cleaned = _strip_unrecovered_image_placeholders(text)
+    if not cleaned or not cleaned.strip():
+        return True
+    non_empty_lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
     if not non_empty_lines:
         return True
     remaining = [line for line in non_empty_lines if not _PICTURE_NOTE_LINE_RE.match(line)]
@@ -240,8 +307,53 @@ def _format_inline_safe(raw_line: str, *, format_scripts: bool = False) -> str:
     return "".join(out)
 
 
+def _render_figure_html(url: str, alt: str) -> str:
+    safe_url = escape(url.strip())
+    cleaned_alt = " ".join((alt or "").strip().split())
+    if not cleaned_alt or cleaned_alt.lower() in {"image", "diagram"}:
+        cleaned_alt = "Problem diagram"
+    safe_alt = escape(cleaned_alt)
+    return (
+        '<figure class="problem-figure">'
+        f'<img src="{safe_url}" alt="{safe_alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer">'
+        "</figure>"
+    )
+
+
+def _split_line_segments(raw_line: str) -> list[tuple[str, str, str]]:
+    """Split a line into ('text', text, '') and ('img', url, alt) segments for allowlisted images only."""
+    segments: list[tuple[str, str, str]] = []
+    cursor = 0
+    for match in _MD_IMAGE_RE.finditer(raw_line):
+        alt, url = match.group(1), match.group(2)
+        if not is_allowed_image_url(url):
+            continue
+        before = raw_line[cursor : match.start()].strip()
+        if before:
+            segments.append(("text", before, ""))
+        segments.append(("img", url.strip(), alt))
+        cursor = match.end()
+    tail = raw_line[cursor:].strip()
+    if tail:
+        segments.append(("text", tail, ""))
+    return segments
+
+
+def _format_bullet_item_safe(raw_item: str, *, format_scripts: bool = False) -> str:
+    segments = _split_line_segments(raw_item)
+    if not any(kind == "img" for kind, _, _ in segments):
+        return _format_inline_safe(raw_item, format_scripts=format_scripts)
+    parts: list[str] = []
+    for kind, val, alt in segments:
+        if kind == "img":
+            parts.append(_render_figure_html(val, alt))
+        else:
+            parts.append(_format_inline_safe(val, format_scripts=format_scripts))
+    return " ".join(parts)
+
+
 def render_prose_html(raw_text: str) -> SafeString:
-    """Safely render contest prose with paragraphs and bullet lists into HTML (XSS-safe)."""
+    """Safely render contest prose, bullet lists, and allowlisted diagrams into HTML (XSS-safe)."""
     if not raw_text or not raw_text.strip():
         return mark_safe("")
     normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").strip()
@@ -263,7 +375,7 @@ def render_prose_html(raw_text: str) -> SafeString:
     def flush_bullets() -> None:
         if bullet_items:
             items_html = "".join(
-                f"<li>{_format_inline_safe(item, format_scripts=format_scripts)}</li>"
+                f"<li>{_format_bullet_item_safe(item, format_scripts=format_scripts)}</li>"
                 for item in bullet_items
             )
             html_parts.append(f"<ul>{items_html}</ul>")
@@ -279,8 +391,18 @@ def render_prose_html(raw_text: str) -> SafeString:
         if bullet_match:
             flush_paragraph()
             bullet_items.append(bullet_match.group(1).strip())
+            continue
+
+        flush_bullets()
+        segments = _split_line_segments(stripped)
+        if any(kind == "img" for kind, _, _ in segments):
+            for kind, val, alt in segments:
+                if kind == "img":
+                    flush_paragraph()
+                    html_parts.append(_render_figure_html(val, alt))
+                else:
+                    paragraph_lines.append(val)
         else:
-            flush_bullets()
             paragraph_lines.append(stripped)
 
     flush_paragraph()
@@ -359,7 +481,9 @@ def _split_atcoder_sections(statement: str) -> tuple[str, str, str, str]:
 
 
 def _build_preview_text(title: str, raw_statement: str) -> str:
-    plain = (raw_statement or "").replace("$$$", "").replace("\n", " ")
+    plain = _MD_IMAGE_RE.sub(" ", raw_statement or "")
+    plain = _UNRECOVERED_IMAGE_TAG_RE.sub(" ", plain)
+    plain = plain.replace("$$$", "").replace("\n", " ")
     plain = re.sub(r"\s+", " ", plain).strip()
     if len(plain) > 160:
         plain = plain[:157].rstrip() + "..."
@@ -391,13 +515,18 @@ def format_source_problem(source: SourceProblem) -> FormattedProblemContent:
             else:
                 input_raw = remaining_constraints
 
-    stmt_raw = _clean_bare_latex(stmt_raw)
-    constraints_raw = _clean_bare_latex(constraints_raw)
-    input_raw = _clean_bare_latex(input_raw)
-    output_raw = _clean_bare_latex(output_raw)
+    stmt_raw = _strip_unrecovered_image_placeholders(_clean_bare_latex(stmt_raw))
+    constraints_raw = _strip_unrecovered_image_placeholders(_clean_bare_latex(constraints_raw))
+    input_raw = _strip_unrecovered_image_placeholders(_clean_bare_latex(input_raw))
+    output_raw = _strip_unrecovered_image_placeholders(_clean_bare_latex(output_raw))
 
     raw_note = _clean_bare_latex((source.sample_note or "").strip())
-    sample_note_html = mark_safe("") if is_picture_only_note(raw_note) else render_prose_html(raw_note)
+    cleaned_note = _strip_unrecovered_image_placeholders(raw_note)
+    sample_note_html = (
+        mark_safe("")
+        if is_picture_only_note(cleaned_note)
+        else render_prose_html(cleaned_note)
+    )
 
     return FormattedProblemContent(
         time_limit=time_limit,

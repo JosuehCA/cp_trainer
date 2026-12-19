@@ -51,7 +51,10 @@ python manage.py ingest --source codeforces --limit 500
 # (deepmind/code_contests joined with Kenkoooo difficulty models)
 python manage.py ingest --source atcoder --limit 500
 
-# Or pull both at once:
+# Backfill real Codeforces/AtCoder sample & problem diagrams (MIT-licensed likaixin/MMCode via HTTP Range requests)
+python manage.py ingest --source images
+
+# Or pull everything at once:
 python manage.py ingest --source all --limit 500
 ```
 

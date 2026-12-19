@@ -388,13 +388,19 @@ def test_openai_provider_enforces_concurrency_semaphore():
 
 def test_prompts_ground_lazy_hints_takeaway_and_single_call_coach(db, make_source_problem):
     src = make_source_problem(
-        statement="There are N cakes and a party starts at time X. Cat B won't return to skipped spot x.",
+        statement=(
+            "There are N cakes and a party starts at time X. "
+            "Cat B won't return to skipped spot x.\n\n"
+            "![diagram](https://espresso.codeforces.com/abc123.png)"
+        ),
         reference_solution="Editorial: use regret greedy with a max-heap.",
     )
     sys_h, user_h = build_hints_prompts(src)
     assert "do not rewrite the statement" in sys_h.lower()
     assert "regret greedy" in user_h
     assert "Sample 1:" in user_h
+    assert "espresso.codeforces.com" not in user_h
+    assert "[diagram]" in user_h
 
     sys_t, user_t = build_takeaway_prompts(src)
     assert "3-5 concise sentences" in sys_t
@@ -420,6 +426,8 @@ def test_prompts_ground_lazy_hints_takeaway_and_single_call_coach(db, make_sourc
     assert "if status == 'solved'" in sys_coach.lower()
     assert "Private Grading Rubric" not in user_coach
     assert "won't return to skipped spot x" in user_coach
+    assert "espresso.codeforces.com" not in user_coach
+    assert "[diagram]" in user_coach
     assert "regret greedy" in user_coach
     assert "Sample 1:" in user_coach
     assert "Attempt 2 of 3" in user_coach
