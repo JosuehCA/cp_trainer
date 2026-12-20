@@ -1,8 +1,8 @@
-# CP Trainer: 0-AI-Call Lazy Puzzles & OpenAI (`gpt-6-luna`) Refactor Plan
+# CP Trainer: 0-AI-Call Lazy Puzzles & OpenAI (`gpt-5.6-terra`) Refactor Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Refactor CP Trainer so puzzle opening/pack building uses **0 AI calls** with lazy per-puzzle hint/takeaway caching, and replace `GeminiProvider` (`google-genai`) with `OpenAIProvider` (`openai` Responses API running `gpt-6-luna` exclusively).
+**Goal:** Refactor CP Trainer so puzzle opening/pack building uses **0 AI calls** with lazy per-puzzle hint/takeaway caching, and replace `GeminiProvider` (`google-genai`) with `OpenAIProvider` (`openai` Responses API running `gpt-5.6-terra` exclusively).
 
 **Architecture:** `draw_puzzle`, `get_public_puzzle`, `preview_pack`, and `swap_pack_slot` persist/serve `Puzzle` rows immediately from verbatim `SourceProblem` DB fields (`hints=[]`, `takeaway=""`, `rubric={}`) with zero AI calls and no background prefetch. `OpenAIProvider` implements `LLMProvider` using `client.responses.parse(..., store=False, text_format=..., reasoning={"effort": ...})` with per-task reasoning effort (`low` for lazy hints/takeaways, `medium` for coaching), `INFO`-level token usage logging, concurrency semaphore, and 1 automatic schema retry. Resolving coaching turns (`solved` or Attempt 3) return `takeaway` + `topics` in the **same single LLM call** (`CoachReplyWithTakeawaySchema`) so Submit never triggers two sequential calls.
 
@@ -19,7 +19,7 @@
 - Hints are generated and cached lazily on the first Hint tap (`low` effort); Hint 2 and all subsequent visitors serve from DB with **0 AI calls**.
 - Solution takeaway (plus untagged AtCoder `SourceProblem.topics` backfill) is generated and cached lazily on Reveal (`low` effort) or piggybacked on the resolving Submit turn (`solved` or Attempt 3); all subsequent visitors serve from DB with **0 AI calls**.
 - Background prefetch (`POST /api/puzzles/prefetch` and client trigger in `app.js`) is removed.
-- OpenAI Responses API uses `client.responses.parse(..., store=False, text_format=response_model, reasoning={"effort": reasoning_effort})` with `OPENAI_MODEL` defaulting to `"gpt-6-luna"` and optional `OPENAI_BASE_URL`; never passes `temperature`, `top_p`, or `top_logprobs` when reasoning effort is not `"none"`.
+- OpenAI Responses API uses `client.responses.parse(..., store=False, text_format=response_model, reasoning={"effort": reasoning_effort})` with `OPENAI_MODEL` defaulting to `"gpt-5.6-terra"` and optional `OPENAI_BASE_URL`; never passes `temperature`, `top_p`, or `top_logprobs` when reasoning effort is not `"none"`.
 - Every OpenAI call logs token usage at `INFO` level (`model`, `reasoning_effort`, `input_tokens`, `cached_tokens`, `output_tokens`, `reasoning_tokens`).
 - Preserve all invariants: no solution/takeaway leakage before resolution, Blind mode isolation, preserving the player's typed draft on AI error/429, and 100% offline pytest execution via `FakeLLMProvider`.
 
@@ -37,7 +37,7 @@
 
 ### Task 1: Dependencies, Settings, Config & Model Defaults
 - **Files:** `pyproject.toml`, `.env.example`, `render.yaml`, `README.md`, `config/settings.py`, `trainer/config.py`, `trainer/models.py`, `trainer/migrations/0003_lazy_puzzle_defaults.py`
-- Replace `google-genai` with `openai>=1.90.0`; replace `GEMINI_*` settings/env vars with `OPENAI_API_KEY`, `OPENAI_MODEL` (`"gpt-6-luna"`), `OPENAI_BASE_URL`, `OPENAI_REASONING_EFFORT_LAZY` (`"low"`), `OPENAI_REASONING_EFFORT_COACH` (`"medium"`).
+- Replace `google-genai` with `openai>=1.90.0`; replace `GEMINI_*` settings/env vars with `OPENAI_API_KEY`, `OPENAI_MODEL` (`"gpt-5.6-terra"`), `OPENAI_BASE_URL`, `OPENAI_REASONING_EFFORT_LAZY` (`"low"`), `OPENAI_REASONING_EFFORT_COACH` (`"medium"`).
 - Add `LOGGING` config for `"trainer"` at `INFO` level.
 - Set `blank=True, default=""` on `Puzzle.takeaway` and `blank=True` on `Puzzle.hints` / `Puzzle.rubric` via migration `0003_lazy_puzzle_defaults`.
 

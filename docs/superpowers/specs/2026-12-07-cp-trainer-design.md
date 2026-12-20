@@ -54,7 +54,7 @@ Competitive programming practice usually demands a 15–60 minute unbroken block
   - Attribution links back to the original Codeforces and AtCoder problem URLs are always shown after a round.
 - **Text-only puzzle eligibility:** Problems whose statements depend on images/diagrams or interactive protocols are filtered out during ingestion so every statement is self-contained in text.
 - **AI cost, lazy caching & club scale [User-decided]:**
-  - Runtime AI calls run on the **OpenAI Responses API** (`openai` Python SDK) using **`gpt-6-luna`** exclusively (configurable via `OPENAI_MODEL` and optional `OPENAI_BASE_URL`), with up to **~40 club students** potentially working a shared pack concurrently from one school Wi-Fi NAT IP.
+  - Runtime AI calls run on the **OpenAI Responses API** (`openai` Python SDK) using **`gpt-5.6-terra`** exclusively (configurable via `OPENAI_MODEL` and optional `OPENAI_BASE_URL`), with up to **~40 club students** potentially working a shared pack concurrently from one school Wi-Fi NAT IP.
   - **0-AI-call instant puzzle opening:** Drawing a puzzle (`POST /api/puzzles/next`), opening shared `/p/:id` or `/pack/:code` links, and Pack Builder preview/swap consume **zero** AI calls (all served directly from verbatim `SourceProblem` DB fields).
   - **Lazy per-puzzle caching:** Hints are generated once on the first **Hint** tap (`low` reasoning effort) and cached on the `Puzzle` row; all subsequent Hint taps (Hint 2 and other students) consume **0 AI calls**. Solution takeaways (plus untagged AtCoder `SourceProblem.topics` backfill) are generated once lazily on **Reveal** (`low` reasoning effort) or returned in the **same single LLM call** when a coaching turn resolves (`solved` or Attempt 3, `medium` reasoning effort), then cached on the `Puzzle` row so all subsequent visitors serve from DB with **0 AI calls**.
   - **Single-call coaching turns:** Submitting an answer on Turn 1 evaluates directly against `SourceProblem.statement` and `SourceProblem.reference_solution` in **one** LLM call (never two sequential calls).
@@ -70,7 +70,7 @@ Competitive programming practice usually demands a 15–60 minute unbroken block
 Two puzzle-engine approaches were weighed (after ruling out **live scraping + cold AI solving** due to Cloudflare blocks and hallucination risk, and ruling out a **native mobile app** due to App Store friction for sharing club links):
 
 1. **Approach 1 — Indexed Problem Bank + 0-AI-Call Draw + Lazy On-Demand AI Caching [Picked by user]**
-   - Ingest real CF + AtCoder problems (ratings, tags, verbatim statements, samples, and editorials or verified accepted C++ solutions) into the app database. On each draw, pick a random matching `SourceProblem` and return or persist its `Puzzle` row immediately with **0 AI calls**. Generate and cache hints lazily on the first Hint tap, evaluate coaching answers directly against the verbatim statement + reference solution in a single OpenAI (`gpt-6-luna`) call, and cache the conceptual takeaway (+ untagged AtCoder topics) lazily on Reveal or round resolution.
+   - Ingest real CF + AtCoder problems (ratings, tags, verbatim statements, samples, and editorials or verified accepted C++ solutions) into the app database. On each draw, pick a random matching `SourceProblem` and return or persist its `Puzzle` row immediately with **0 AI calls**. Generate and cache hints lazily on the first Hint tap, evaluate coaching answers directly against the verbatim statement + reference solution in a single OpenAI (`gpt-5.6-terra`) call, and cache the conceptual takeaway (+ untagged AtCoder topics) lazily on Reveal or round resolution.
    - *Trade-offs:* True random variety across thousands of real problems at any difficulty; **zero cold-open latency and zero wasted AI tokens** if a player skips a puzzle; pay AI tokens only when a player actually submits, requests a hint, or reveals; shared club packs load instantly from DB and amortize hint/takeaway generation across the entire club.
 
 2. **Approach 2 — Pre-Baked Static Puzzle Library + Thin Serverless Coaching [Not picked]**
@@ -182,7 +182,7 @@ Single clean Python / Django project (`cp_trainer`) organized into focused modul
    - Clean `LLMProvider` protocol (`generate_structured(prompt, system_instruction, response_model, *, reasoning_effort=None)`), keeping OpenAI isolated behind one adapter and making tests 100% deterministic with `FakeLLMProvider`.
    - Default adapter (`OpenAIProvider`) uses the official Python **`openai`** SDK via the **Responses API** with Pydantic structured outputs: `client.responses.parse(..., store=False, text_format=response_model, reasoning={"effort": reasoning_effort})`. Never sends `temperature`, `top_p`, or `top_logprobs` when reasoning effort is not `"none"`.
    - **Model & Endpoint [User-decided]:**
-     - Single model: `OPENAI_MODEL` defaulting to **`gpt-6-luna`**, authenticated with `OPENAI_API_KEY`, plus optional `OPENAI_BASE_URL` for 1-line OpenAI-compatible endpoint swaps.
+     - Single model: `OPENAI_MODEL` defaulting to **`gpt-5.6-terra`**, authenticated with `OPENAI_API_KEY`, plus optional `OPENAI_BASE_URL` for 1-line OpenAI-compatible endpoint swaps.
      - Per-task reasoning effort (configurable in `trainer/config.py` & env): `OPENAI_REASONING_EFFORT_LAZY` defaults to **`"low"`** (lazy hint & takeaway generation) and `OPENAI_REASONING_EFFORT_COACH` defaults to **`"medium"`** (Socratic coaching turns).
    - **Resilience & Observability:** In-process concurrency semaphore (`threading.Semaphore`), 1 automatic retry on malformed/invalid Pydantic output, clean `AIRateLimitError` / `AIGenerationError` wrapping, and `INFO`-level token usage logging per call (`model`, `reasoning_effort`, `input_tokens`, `cached_tokens`, `output_tokens`, `reasoning_tokens`).
    - **Pydantic Output Schemas (all strict-schema compatible):**
@@ -234,13 +234,13 @@ Since the owner wants full visibility into the remaining implementation choices,
   - **Production Web Host ($0/month) [User-decided]:** **Google Cloud Run** (Always Free tier: 2M requests/mo, 180k vCPU-sec, 360k GB-sec in supported US regions such as `us-central1`, plus 0.5 GB Always Free Artifact Registry). Packaged in a lean `Dockerfile` (Gunicorn + WhiteNoise) listening on `$PORT`, deployed via **GitHub Actions** with `min-instances=0` (scales to zero when idle; ~2–5s wake-up), `max-instances=1`, and `concurrency=80` (so all ~40 concurrent club students share one container and the in-process AI semaphore/limiter works without Redis), plus image-cleanup policy to stay under the 0.5 GB Artifact Registry limit. Includes step-by-step GCP Cloud Run + Supabase + GitHub Actions deployment instructions in the README (and the same `Dockerfile` remains portable to an always-on Linux/OCI VM if ever desired).
 - **Exact Libraries:**
   - `django` (web framework, ORM, templates, migrations, CLI management commands)
-  - `openai` (official OpenAI Python SDK using the Responses API with `gpt-6-luna`)
+  - `openai` (official OpenAI Python SDK using the Responses API with `gpt-5.6-terra`)
   - `pydantic` (strict AI JSON output validation + structured schema enforcement)
   - `dj-database-url` + `psycopg[binary]` (seamless SQLite ↔ Supabase Postgres switching)
   - `whitenoise` + `gunicorn` (production static serving & WSGI server)
   - Frontend (no Node/npm required): **HTMX** + **KaTeX** + clean custom mobile-first dark CSS + vanilla JS.
 - **Minor Tuning Constants (kept in one small config module so you can tweak anytime):**
-  - Default OpenAI model (`gpt-6-luna`) and per-task reasoning efforts (`low` for lazy hints/takeaways, `medium` for coaching).
+  - Default OpenAI model (`gpt-5.6-terra`) and per-task reasoning efforts (`low` for lazy hints/takeaways, `medium` for coaching).
   - Exact system prompt wording for lazy hints, lazy takeaways, and the Socratic Coach.
   - Exact Elo K-factor (`K = 32` default) and AtCoder→CF calibration formula.
   - Exact visual palette, typography, and PWA icons (dark-mode, high-contrast mobile-first design).

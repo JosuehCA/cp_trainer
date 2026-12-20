@@ -1,6 +1,6 @@
 # CP Trainer
 
-A phone-first, AI-backed competitive programming puzzle trainer built with **Django + HTMX + OpenAI (`openai` Responses API, `gpt-6-luna`)**. It turns real Codeforces and AtCoder problems into focused **1–3 minute** pure problem-solving drills—opening any puzzle instantaneously from the DB with **0 AI calls** and evaluating your algorithmic idea in plain English, pseudocode, or math shorthand with Socratic coaching (up to 3 turns).
+A phone-first, AI-backed competitive programming puzzle trainer built with **Django + HTMX + OpenAI (`openai` Responses API, `gpt-5.6-terra`)**. It turns real Codeforces and AtCoder problems into focused **1–3 minute** pure problem-solving drills—opening any puzzle instantaneously from the DB with **0 AI calls** and evaluating your algorithmic idea in plain English, pseudocode, or math shorthand with Socratic coaching (up to 3 turns).
 
 - **Rated vs. Practice mode:** Rated mode auto-matches random-topic puzzles near your local Elo (starts at `800`) to prevent rating farming; Practice mode lets you drill any difficulty band, custom range, or any of the 36 official Codeforces topics.
 - **Blind mode:** Hide platform & rating badges before starting so difficulty never biases your thinking.
@@ -21,7 +21,7 @@ pip install -e ".[dev]"
 
 # 2. Configure environment
 cp .env.example .env
-# Edit .env and set OPENAI_API_KEY (default model: gpt-6-luna; optional OPENAI_BASE_URL)
+# Edit .env and set OPENAI_API_KEY (default model: gpt-5.6-terra; optional OPENAI_BASE_URL)
 
 # 3. Migrate, seed the 20 bundled CF/AtCoder starter problems, and run
 python manage.py migrate
@@ -89,7 +89,7 @@ gcloud run deploy cp-trainer \
   --min-instances 0 \
   --max-instances 1 \
   --concurrency 80 \
-  --set-env-vars "DEBUG=false,OPENAI_MODEL=gpt-6-luna,OPENAI_REASONING_EFFORT_LAZY=low,OPENAI_REASONING_EFFORT_COACH=medium,DAILY_AI_BUDGET=900"
+  --set-env-vars "DEBUG=false,OPENAI_MODEL=gpt-5.6-terra,OPENAI_REASONING_EFFORT_LAZY=low,OPENAI_REASONING_EFFORT_COACH=medium,DAILY_AI_BUDGET=900"
 ```
 
 Then set your secrets (`SECRET_KEY`, `DATABASE_URL`, `OPENAI_API_KEY`, `PACK_ADMIN_PASSPHRASE`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, plus optional `OPENAI_BASE_URL`) via Cloud Run environment variables / Secret Manager (or automate deployments on push via GitHub Actions with an Artifact Registry cleanup policy to stay within the 0.5 GB Always Free storage limit).
@@ -105,7 +105,7 @@ Then set your secrets (`SECRET_KEY`, `DATABASE_URL`, `OPENAI_API_KEY`, `PACK_ADM
 
 - `trainer/models.py` & `trainer/problem_bank.py` — Django ORM tables, AtCoder→CF difficulty normalization, eligibility filters, and uniform random selection.
 - `trainer/ingestion.py` — Deterministic parsers & idempotent upserts for `open-r1/codeforces` and `deepmind/code_contests` + Kenkoooo.
-- `trainer/ai/` — `LLMProvider` abstraction, strict Pydantic output schemas (`HintsSchema`, `TakeawaySchema`, `CoachReplySchema`, `CoachReplyWithTakeawaySchema`), Socratic & grounded prompts, and `OpenAIProvider` (`openai` Responses API running `gpt-6-luna` with per-task reasoning effort and `INFO` token usage logging).
+- `trainer/ai/` — `LLMProvider` abstraction, strict Pydantic output schemas (`HintsSchema`, `TakeawaySchema`, `CoachReplySchema`, `CoachReplyWithTakeawaySchema`), Socratic & grounded prompts, and `OpenAIProvider` (`openai` Responses API running `gpt-5.6-terra` with per-task reasoning effort and `INFO` token usage logging).
 - `trainer/services.py` — Game rules: 0-AI-call memoized random draws and club pack preview/swap, single-call lazy coaching & takeaway caching, lazy hint/reveal caching with AtCoder topic backfill, strict solution non-leakage gating, and immutable club packs.
 - `trainer/throttling.py` — NAT-safe layered throttling (~40 concurrent students on one school Wi-Fi IP), DB-backed `DailyAIUsage` budget cap, and constant-time passphrase verification.
 - `trainer/views.py`, `templates/`, `static/` — Thin HTMX views + mobile-first dark PWA UI (`localStorage` solo Elo/history and `/p/<id>` returning-visitor restore).

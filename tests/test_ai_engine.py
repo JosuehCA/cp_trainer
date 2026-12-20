@@ -152,7 +152,7 @@ class _RateLimitException(Exception):
     status_code = 429
 
 
-def test_openai_provider_uses_responses_parse_gpt_6_luna_store_false_reasoning_and_no_sampling_params():
+def test_openai_provider_uses_responses_parse_gpt_5_6_terra_store_false_reasoning_and_no_sampling_params():
     reply_obj = CoachReplySchema(
         verification_trace="VALID in O(N).",
         status="solved",
@@ -163,7 +163,7 @@ def test_openai_provider_uses_responses_parse_gpt_6_luna_store_false_reasoning_a
     client = _ScriptedResponsesClient([reply_obj, hints_obj])
     provider = OpenAIProvider(
         api_key="test-key",
-        model="gpt-6-luna",
+        model="gpt-5.6-terra",
         default_reasoning_effort="medium",
         timeout=25.0,
         client=client,
@@ -179,7 +179,7 @@ def test_openai_provider_uses_responses_parse_gpt_6_luna_store_false_reasoning_a
     assert len(client.calls) == 2
 
     coach_call, hints_call = client.calls
-    assert coach_call["model"] == "gpt-6-luna"
+    assert coach_call["model"] == "gpt-5.6-terra"
     assert coach_call["instructions"] == "coach sys"
     assert coach_call["input"] == "coach prompt"
     assert coach_call["store"] is False
@@ -187,7 +187,7 @@ def test_openai_provider_uses_responses_parse_gpt_6_luna_store_false_reasoning_a
     assert coach_call["reasoning"] == {"effort": "medium"}
     assert coach_call["timeout"] == 25.0
 
-    assert hints_call["model"] == "gpt-6-luna"
+    assert hints_call["model"] == "gpt-5.6-terra"
     assert hints_call["store"] is False
     assert hints_call["text_format"] is HintsSchema
     assert hints_call["reasoning"] == {"effort": "low"}
@@ -216,7 +216,7 @@ def test_openai_provider_logs_token_usage_at_info_level(caplog):
         ),
     )
     client = _ScriptedResponsesClient([response])
-    provider = OpenAIProvider(api_key="test-key", model="gpt-6-luna", client=client)
+    provider = OpenAIProvider(api_key="test-key", model="gpt-5.6-terra", client=client)
 
     with caplog.at_level(logging.INFO, logger="trainer.ai.provider"):
         provider.generate_structured(
@@ -224,7 +224,7 @@ def test_openai_provider_logs_token_usage_at_info_level(caplog):
         )
 
     assert any(
-        "model=gpt-6-luna" in rec.message
+        "model=gpt-5.6-terra" in rec.message
         and "reasoning_effort=medium" in rec.message
         and "input_tokens=420" in rec.message
         and "cached_tokens=128" in rec.message

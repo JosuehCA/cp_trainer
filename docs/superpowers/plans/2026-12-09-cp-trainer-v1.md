@@ -1,6 +1,6 @@
 # CP Trainer v1 Implementation Plan
 
-> **Historical note (2026-12-16):** This document captures the initial v1 build. For the current 0-AI-call lazy architecture and OpenAI (`gpt-6-luna`) provider, see [2026-12-16-lazy-openai-refactor.md](2026-12-16-lazy-openai-refactor.md) and the revised [2026-12-07-cp-trainer-design.md](../specs/2026-12-07-cp-trainer-design.md).
+> **Historical note (2026-12-16):** This document captures the initial v1 build. For the current 0-AI-call lazy architecture and OpenAI (`gpt-5.6-terra`) provider, see [2026-12-16-lazy-openai-refactor.md](2026-12-16-lazy-openai-refactor.md) and the revised [2026-12-07-cp-trainer-design.md](../specs/2026-12-07-cp-trainer-design.md).
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
