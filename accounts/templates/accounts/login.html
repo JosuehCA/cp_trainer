@@ -1,0 +1,48 @@
+{% extends "trainer/base.html" %}
+
+{% block title %}Log In — CP Trainer{% endblock %}
+
+{% block content %}
+<section class="card auth-card">
+  <h1>Log in to CP Trainer</h1>
+  <p class="muted">Sync your Elo, puzzle history, and club pack progress across every device.</p>
+
+  {% if form.non_field_errors %}
+    <div class="alert-banner alert-warn" role="alert">
+      {% for err in form.non_field_errors %}
+        <p>{{ err }}</p>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <form method="post" action="{% url 'accounts:login' %}">
+    {% csrf_token %}
+    {% if next %}
+      <input type="hidden" name="next" value="{{ next }}">
+    {% endif %}
+
+    <label class="field" for="{{ form.username.id_for_label }}">
+      <span class="field-label">Username</span>
+      {{ form.username }}
+      {% for err in form.username.errors %}<span class="field-error">{{ err }}</span>{% endfor %}
+    </label>
+
+    <label class="field" for="{{ form.password.id_for_label }}">
+      <span class="field-label">Password</span>
+      {{ form.password }}
+      {% for err in form.password.errors %}<span class="field-error">{{ err }}</span>{% endfor %}
+    </label>
+
+    <button type="submit" class="btn-primary btn-full">Log In</button>
+  </form>
+
+  <div class="auth-footer">
+    {% if allow_public_signup %}
+      <span class="muted">New here?</span>
+      <a href="{% url 'accounts:signup' %}">Create a trainee account</a>
+    {% else %}
+      <span class="muted">Public signup is currently paused. Ask a club lead for an account.</span>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

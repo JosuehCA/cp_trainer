@@ -1,0 +1,71 @@
+{% extends "trainer/base.html" %}
+
+{% block title %}Create Account — CP Trainer{% endblock %}
+
+{% block content %}
+<section class="card auth-card">
+  <h1>Create Trainee Account</h1>
+
+  {% if signup_closed %}
+    <div class="alert-banner alert-warn" role="alert">
+      <strong>Public registration is currently paused.</strong>
+      <p>Ask a club lead to create an account for you, or continue playing as a guest with local device stats.</p>
+    </div>
+    <div class="action-row">
+      <a href="{% url 'accounts:login' %}" class="btn-primary">Log In</a>
+      <a href="/" class="btn-secondary">Play as Guest</a>
+    </div>
+  {% else %}
+    <p class="muted">Save your Elo rating, solved history, and club pack progress across your phone and laptop.</p>
+
+    {% if form.non_field_errors %}
+      <div class="alert-banner alert-warn" role="alert">
+        {% for err in form.non_field_errors %}
+          <p>{{ err }}</p>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    <form method="post" action="{% url 'accounts:signup' %}">
+      {% csrf_token %}
+
+      <label class="field" for="{{ form.username.id_for_label }}">
+        <span class="field-label">Username</span>
+        {{ form.username }}
+        {% for err in form.username.errors %}<span class="field-error">{{ err }}</span>{% endfor %}
+      </label>
+
+      <label class="field" for="{{ form.first_name.id_for_label }}">
+        <span class="field-label">{{ form.first_name.label }}</span>
+        {{ form.first_name }}
+        {% for err in form.first_name.errors %}<span class="field-error">{{ err }}</span>{% endfor %}
+      </label>
+
+      <label class="field" for="{{ form.email.id_for_label }}">
+        <span class="field-label">{{ form.email.label }}</span>
+        {{ form.email }}
+        {% for err in form.email.errors %}<span class="field-error">{{ err }}</span>{% endfor %}
+      </label>
+
+      <label class="field" for="{{ form.password1.id_for_label }}">
+        <span class="field-label">Password</span>
+        {{ form.password1 }}
+        {% for err in form.password1.errors %}<span class="field-error">{{ err }}</span>{% endfor %}
+      </label>
+
+      <label class="field" for="{{ form.password2.id_for_label }}">
+        <span class="field-label">Confirm Password</span>
+        {{ form.password2 }}
+        {% for err in form.password2.errors %}<span class="field-error">{{ err }}</span>{% endfor %}
+      </label>
+
+      <button type="submit" class="btn-primary btn-full">Create Account</button>
+    </form>
+
+    <div class="auth-footer">
+      <span class="muted">Already have an account?</span>
+      <a href="{% url 'accounts:login' %}">Log in</a>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}
