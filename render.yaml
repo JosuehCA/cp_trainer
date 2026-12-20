@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install . && python manage.py collectstatic --noinput
-    startCommand: python manage.py migrate --noinput && python manage.py seed_starter && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 60
+    startCommand: python manage.py migrate --noinput && python manage.py ensure_superadmin && python manage.py seed_starter && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 60
     envVars:
       - key: DEBUG
         value: "false"
@@ -24,7 +24,5 @@ services:
         value: low
       - key: OPENAI_REASONING_EFFORT_COACH
         value: medium
-      - key: PACK_ADMIN_PASSPHRASE
-        sync: false
       - key: DAILY_AI_BUDGET
         value: "900"
