@@ -3,13 +3,14 @@ from __future__ import annotations
 from django.test import RequestFactory
 from django.utils import timezone
 
+from accounts.models import SiteControl
 from trainer.models import DailyAIUsage
 from trainer.throttling import (
     SlidingWindowLimiter,
     check_ai_request_allowed,
+    effective_daily_ai_budget,
     get_client_ip,
     get_or_create_client_token,
-    verify_pack_passphrase,
 )
 
 
@@ -68,16 +69,71 @@ def test_daily_ai_budget_circuit_breaker_uses_persisted_db_usage(db, settings):
     assert decision.reason == "daily_budget_exceeded"
 
 
-def test_verify_pack_passphrase_constant_time_and_open_when_unset(settings):
-    settings.PACK_ADMIN_PASSPHRASE = ""
-    assert verify_pack_passphrase(None) is True
-    assert verify_pack_passphrase("") is True
+def test_site_control_safe_mode_blocks_everyone_including_superadmin(
+    db, superadmin_user, approved_trainee_user
+):
+    control = SiteControl.get_solo()
+    control.ai_access_mode = SiteControl.AIAccessMode.SAFE_MODE
+    control.save()
 
-    settings.PACK_ADMIN_PASSPHRASE = "club-officers-2026"
-    assert verify_pack_passphrase("club-officers-2026") is True
-    assert verify_pack_passphrase("wrong") is False
-    assert verify_pack_passphrase("") is False
-    assert verify_pack_passphrase(None) is False
+    limiter = SlidingWindowLimiter(clock=lambda: 100.0)
+    for actor in (None, approved_trainee_user, superadmin_user):
+        decision = check_ai_request_allowed("tok", "192.0.2.1", user=actor, limiter=limiter)
+        assert decision.allowed is False
+        assert decision.reason == "safe_mode"
+
+
+def test_site_control_club_only_allows_approved_and_admins_blocks_guest_and_public(
+    db, trainee_user, approved_trainee_user, club_admin_user, superadmin_user
+):
+    control = SiteControl.get_solo()
+    control.ai_access_mode = SiteControl.AIAccessMode.CLUB_ONLY
+    control.save()
+
+    limiter = SlidingWindowLimiter(clock=lambda: 100.0)
+    for blocked_actor in (None, trainee_user):
+        decision = check_ai_request_allowed("tok", "192.0.2.2", user=blocked_actor, limiter=limiter)
+        assert decision.allowed is False
+        assert decision.reason == "club_only_cutoff"
+
+    for allowed_actor in (approved_trainee_user, club_admin_user, superadmin_user):
+        decision = check_ai_request_allowed("tok", "192.0.2.2", user=allowed_actor, limiter=limiter)
+        assert decision.allowed is True
+        assert decision.reason == "ok"
+
+
+def test_site_control_daily_budget_override_overrides_env_including_zero(db, settings):
+    settings.DAILY_AI_BUDGET = 900
+    control = SiteControl.get_solo()
+    assert effective_daily_ai_budget(control) == 900
+
+    control.daily_ai_budget_override = 0
+    control.save()
+    assert effective_daily_ai_budget(control) == 0
+
+    limiter = SlidingWindowLimiter(clock=lambda: 100.0)
+    decision = check_ai_request_allowed("tok", "192.0.2.3", limiter=limiter)
+    assert decision.allowed is False
+    assert decision.reason == "daily_budget_exceeded"
+
+
+def test_authenticated_user_rate_limit_keys_by_user_id_across_cookies(
+    db, settings, approved_trainee_user
+):
+    settings.CLIENT_AI_LIMIT_PER_MIN = 2
+    limiter = SlidingWindowLimiter(clock=lambda: 200.0)
+
+    assert check_ai_request_allowed(
+        "cookie-tab-1", "192.0.2.4", user=approved_trainee_user, limiter=limiter
+    ).allowed is True
+    assert check_ai_request_allowed(
+        "cookie-tab-2", "192.0.2.4", user=approved_trainee_user, limiter=limiter
+    ).allowed is True
+    blocked = check_ai_request_allowed(
+        "cookie-tab-3", "192.0.2.4", user=approved_trainee_user, limiter=limiter
+    )
+    assert blocked.allowed is False
+    assert blocked.reason == "client_rate_limit"
 
 
 def test_client_token_and_ip_extraction():

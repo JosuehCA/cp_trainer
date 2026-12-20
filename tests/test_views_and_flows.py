@@ -44,9 +44,8 @@ def test_home_page_renders_rated_practice_filters_blind_toggle_and_no_python_tog
 
 
 def test_draw_shared_and_pack_endpoints_make_zero_ai_calls_and_prefetch_removed(
-    client, db, settings, make_source_problem, override_fake_provider
+    client, db, club_admin_user, make_source_problem, override_fake_provider
 ):
-    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
     for i in range(3):
         make_source_problem(external_id=f"cf:150{i}X", raw_difficulty=1500, normalized_difficulty=1500)
     override_fake_provider(_ExplodingProvider())
@@ -60,11 +59,11 @@ def test_draw_shared_and_pack_endpoints_make_zero_ai_calls_and_prefetch_removed(
     shared_resp = client.get(f"/p/{puzzle_id}")
     assert shared_resp.status_code == 200
 
-    # 3. Pack preview & swap -> 0 AI calls
+    # 3. Pack preview & swap (as Club Admin) -> 0 AI calls
+    client.force_login(club_admin_user)
     preview_resp = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {"band": "all", "platform": "both", "count": "2", "title": "Instant Pack"},
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert preview_resp.status_code == 200
     pub_html = preview_resp.content.decode().split('id="pack-publish-form"', 1)[1]
@@ -72,7 +71,7 @@ def test_draw_shared_and_pack_endpoints_make_zero_ai_calls_and_prefetch_removed(
     assert len(ids) == 2
 
     swap_resp = client.post(
-        "/api/packs/swap",
+        "/club/api/packs/swap",
         {
             "title": "Instant Pack",
             "slot_index": "0",
@@ -80,13 +79,14 @@ def test_draw_shared_and_pack_endpoints_make_zero_ai_calls_and_prefetch_removed(
             "platform": "both",
             "puzzle_ids": ids,
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert swap_resp.status_code == 200
 
-    # 4. Removed background prefetch endpoint -> 404
+    # 4. Removed background prefetch & retired legacy pack endpoints -> 404
     prefetch_resp = client.post("/api/puzzles/prefetch", {"mode": "practice", "band": "all"})
     assert prefetch_resp.status_code == 404
+    assert client.get("/packs/new").status_code == 404
+    assert client.post("/api/packs/preview", {"count": "2"}).status_code == 404
 
 
 def test_no_solution_or_rubric_leaked_in_initial_or_partial_responses_and_lazy_hint_reveal_caching(
@@ -302,26 +302,33 @@ def test_cached_hint_and_reveal_bypass_daily_budget_and_rate_limit(
     assert "Solution Idea" in rev2.content.decode("utf-8")
 
 
-def test_pack_builder_requires_passphrase_and_published_pack_is_public(
-    client, db, settings, make_source_problem, override_fake_provider
+def test_pack_builder_requires_club_admin_and_published_pack_is_public(
+    client, db, trainee_user, club_admin_user, make_source_problem, override_fake_provider
 ):
-    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
     for i in range(4):
         make_source_problem(external_id=f"cf:140{i}A", raw_difficulty=1400, normalized_difficulty=1400)
     override_fake_provider(_ExplodingProvider())
 
-    # Without passphrase -> 403
+    # Guest POST -> 403
     denied = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {"band": "all", "platform": "both", "count": "2"},
     )
     assert denied.status_code == 403
 
-    # With passphrase -> 200 preview with Swap buttons (0 AI calls!)
+    # Regular trainee -> 403
+    client.force_login(trainee_user)
+    assert client.get("/club/packs/new").status_code == 403
+    assert client.post(
+        "/club/api/packs/preview",
+        {"band": "all", "platform": "both", "count": "2"},
+    ).status_code == 403
+
+    # Club Admin -> 200 preview with Swap buttons (0 AI calls!)
+    client.force_login(club_admin_user)
     ok_preview = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {"band": "all", "platform": "both", "count": "2", "title": "Club Night"},
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert ok_preview.status_code == 200
     preview_html = ok_preview.content.decode("utf-8")
@@ -332,11 +339,10 @@ def test_pack_builder_requires_passphrase_and_published_pack_is_public(
     assert len(ids) == 2
     assert len(set(ids)) == 2
 
-    # Publish with passphrase
+    # Publish as Club Admin
     pub = client.post(
-        "/api/packs",
+        "/club/api/packs",
         {"title": "Club Night", "puzzle_ids": ids, "blind_mode": "1"},
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert pub.status_code == 200
     pub_html = pub.content.decode("utf-8")
@@ -344,7 +350,8 @@ def test_pack_builder_requires_passphrase_and_published_pack_is_public(
     assert pack_match is not None
     pack_code = pack_match.group(1)
 
-    # Public Pack Runner opens with zero passphrase and zero AI calls!
+    # Public Pack Runner opens as guest with zero login and zero AI calls!
+    client.logout()
     runner = client.get(f"/pack/{pack_code}")
     assert runner.status_code == 200
     runner_html = runner.content.decode("utf-8")
@@ -408,18 +415,17 @@ def test_attempt_endpoint_nat_40_students_pass_while_single_client_gets_429(
 
 
 def test_failed_pack_swap_preserves_existing_preview_and_publish_form(
-    client, db, settings, make_source_problem, override_fake_provider
+    client, db, club_admin_user, make_source_problem, override_fake_provider
 ):
-    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    client.force_login(club_admin_user)
     # Only 2 eligible problems exist -> preview(2) uses both, so Swap has no spare problem!
     make_source_problem(external_id="cf:1410A", raw_difficulty=1400, normalized_difficulty=1400)
     make_source_problem(external_id="cf:1410B", raw_difficulty=1400, normalized_difficulty=1400)
     override_fake_provider(_ExplodingProvider())
 
     preview = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {"band": "all", "platform": "both", "count": "2", "title": "Two Only"},
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert preview.status_code == 200
 
@@ -428,7 +434,7 @@ def test_failed_pack_swap_preserves_existing_preview_and_publish_form(
     assert len(ids) == 2
 
     swap_resp = client.post(
-        "/api/packs/swap",
+        "/club/api/packs/swap",
         {
             "title": "Two Only",
             "slot_index": "0",
@@ -436,7 +442,6 @@ def test_failed_pack_swap_preserves_existing_preview_and_publish_form(
             "platform": "both",
             "puzzle_ids": ids,
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert swap_resp.status_code == 200
     html = swap_resp.content.decode("utf-8")
@@ -448,11 +453,11 @@ def test_failed_pack_swap_preserves_existing_preview_and_publish_form(
 
 
 def test_pack_preview_and_swap_honor_filters_without_explicit_mode_param(
-    client, db, settings, make_source_problem, override_fake_provider
+    client, db, club_admin_user, make_source_problem, override_fake_provider
 ):
     from trainer.models import Puzzle
 
-    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    client.force_login(club_admin_user)
     dp_sources = [
         make_source_problem(
             external_id=f"cf:90{i}A",
@@ -474,7 +479,7 @@ def test_pack_preview_and_swap_honor_filters_without_explicit_mode_param(
 
     # Omit `mode=practice`: pack endpoints are always practice draws and must not drop filters
     preview = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "band": "warmup",
             "platform": "codeforces",
@@ -482,7 +487,6 @@ def test_pack_preview_and_swap_honor_filters_without_explicit_mode_param(
             "count": "2",
             "title": "DP Warm-up",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert preview.status_code == 200
     preview_html = preview.content.decode("utf-8")
@@ -496,7 +500,7 @@ def test_pack_preview_and_swap_honor_filters_without_explicit_mode_param(
     assert drawn_source_ids.issubset(dp_source_ids)
 
     swap_resp = client.post(
-        "/api/packs/swap",
+        "/club/api/packs/swap",
         {
             "title": "DP Warm-up",
             "slot_index": "0",
@@ -505,7 +509,6 @@ def test_pack_preview_and_swap_honor_filters_without_explicit_mode_param(
             "topic": "dp",
             "puzzle_ids": ids,
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert swap_resp.status_code == 200
     swap_pub_html = swap_resp.content.decode("utf-8").split('id="pack-publish-form"', 1)[1]
@@ -519,11 +522,11 @@ def test_pack_preview_and_swap_honor_filters_without_explicit_mode_param(
 
 
 def test_pack_preview_failure_paths_report_clear_errors_without_creating_puzzles(
-    client, db, settings, make_source_problem, override_fake_provider
+    client, db, club_admin_user, make_source_problem, override_fake_provider
 ):
     from trainer.models import Puzzle
 
-    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    client.force_login(club_admin_user)
     make_source_problem(external_id="cf:1300D1", raw_difficulty=1300, normalized_difficulty=1300, topics=["dp"])
     make_source_problem(external_id="cf:1350D2", raw_difficulty=1350, normalized_difficulty=1350, topics=["dp"])
     make_source_problem(
@@ -537,9 +540,8 @@ def test_pack_preview_failure_paths_report_clear_errors_without_creating_puzzles
 
     # 1. Fewer matching puzzles than requested (2 available, 4 requested)
     short = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {"platform": "codeforces", "band": "all", "topic": "dp", "count": "4", "title": "Short"},
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert short.status_code == 200
     short_html = short.content.decode("utf-8")
@@ -551,9 +553,8 @@ def test_pack_preview_failure_paths_report_clear_errors_without_creating_puzzles
 
     # 2. Zero matching puzzles
     none_resp = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {"platform": "codeforces", "band": "hard", "topic": "dp", "count": "2", "title": "Empty"},
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert none_resp.status_code == 200
     none_html = none_resp.content.decode("utf-8")
@@ -562,9 +563,8 @@ def test_pack_preview_failure_paths_report_clear_errors_without_creating_puzzles
 
     # 3. AtCoder untagged topic
     ac_resp = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {"platform": "atcoder", "band": "all", "topic": "dp", "count": "2", "title": "AC DP"},
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert ac_resp.status_code == 200
     ac_html = ac_resp.content.decode("utf-8")
@@ -573,23 +573,24 @@ def test_pack_preview_failure_paths_report_clear_errors_without_creating_puzzles
     # 4. Invalid pack size (< 2 or > 8)
     for bad_count in ("1", "9"):
         bad = client.post(
-            "/api/packs/preview",
+            "/club/api/packs/preview",
             {"platform": "both", "band": "all", "count": bad_count, "title": "Bad Size"},
-            HTTP_X_PACK_PASSPHRASE="officers-only",
         )
         assert bad.status_code == 200
         assert "Could not build preview" in bad.content.decode("utf-8")
     assert Puzzle.objects.count() == 0
 
 
-def test_pack_builder_page_renders_custom_minmax_controls_and_js_wiring(client, db):
-    resp = client.get("/packs/new")
+def test_pack_builder_page_renders_custom_minmax_controls_and_js_wiring(client, db, club_admin_user):
+    client.force_login(club_admin_user)
+    resp = client.get("/club/packs/new")
     assert resp.status_code == 200
     body = resp.content.decode("utf-8")
     assert 'value="custom"' in body
     assert 'id="pack-custom-range-row"' in body
     assert 'name="min_rating"' in body
     assert 'name="max_rating"' in body
+    assert "passphrase" not in body.lower()
 
     js = (
         Path(__file__).resolve().parent.parent
@@ -604,12 +605,12 @@ def test_pack_builder_page_renders_custom_minmax_controls_and_js_wiring(client, 
 
 
 def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
-    client, db, settings, make_source_problem, override_fake_provider
+    client, db, club_admin_user, make_source_problem, override_fake_provider
 ):
     from trainer.models import Puzzle
     from trainer.problem_bank import normalize_atcoder_difficulty
 
-    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    client.force_login(club_admin_user)
     cf_low = make_source_problem(external_id="cf:900M", raw_difficulty=900, normalized_difficulty=900)
     cf_in = [
         make_source_problem(external_id="cf:1250M", raw_difficulty=1250, normalized_difficulty=1250),
@@ -647,7 +648,7 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
 
     # 1. Shortage failure in narrow custom range (only 1 CF problem in 1200..1300, need 2) -> 0 Puzzles created
     short = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "platform": "codeforces",
             "band": "custom",
@@ -656,7 +657,6 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
             "count": "2",
             "title": "Too Narrow",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert short.status_code == 200
     short_html = short.content.decode("utf-8")
@@ -666,7 +666,7 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
 
     # 2. Empty custom range -> no_match
     empty = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "platform": "codeforces",
             "band": "custom",
@@ -675,7 +675,6 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
             "count": "2",
             "title": "Empty Range",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert empty.status_code == 200
     assert 'data-empty-reason="no_match"' in empty.content.decode("utf-8")
@@ -683,7 +682,7 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
 
     # 3. Valid custom range (with inverted min > max auto-normalized) preserves range across swap
     preview = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "platform": "codeforces",
             "band": "custom",
@@ -692,7 +691,6 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
             "count": "2",
             "title": "Mid Range",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert preview.status_code == 200
     html = preview.content.decode("utf-8")
@@ -708,7 +706,7 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
     assert cf_low.id not in drawn_sources
 
     swap_resp = client.post(
-        "/api/packs/swap",
+        "/club/api/packs/swap",
         {
             "title": "Mid Range",
             "slot_index": "0",
@@ -718,7 +716,6 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
             "max_rating": "1500",
             "puzzle_ids": ids,
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert swap_resp.status_code == 200
     swap_html = swap_resp.content.decode("utf-8")
@@ -735,7 +732,7 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
 
     # 4. AtCoder custom range converts CF-scale min/max internally
     ac_preview = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "platform": "atcoder",
             "band": "custom",
@@ -744,7 +741,6 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
             "count": "2",
             "title": "AC Mid",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert ac_preview.status_code == 200
     ac_ids = re.findall(
@@ -757,7 +753,7 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
 
     # 5. Swap on AtCoder custom range with no spares left preserves preview and reports Swap failed
     ac_swap = client.post(
-        "/api/packs/swap",
+        "/club/api/packs/swap",
         {
             "title": "AC Mid",
             "slot_index": "0",
@@ -767,7 +763,6 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
             "max_rating": "1450",
             "puzzle_ids": ac_ids,
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert ac_swap.status_code == 200
     ac_swap_html = ac_swap.content.decode("utf-8")
@@ -777,8 +772,9 @@ def test_pack_preview_and_swap_custom_minmax_range_and_shortage_failures(
         assert f'value="{pid}"' in ac_swap_html
 
 
-def test_pack_builder_page_renders_multi_topic_checkboxes_and_js_wiring(client, db):
-    resp = client.get("/packs/new")
+def test_pack_builder_page_renders_multi_topic_checkboxes_and_js_wiring(client, db, club_admin_user):
+    client.force_login(club_admin_user)
+    resp = client.get("/club/packs/new")
     assert resp.status_code == 200
     body = resp.content.decode("utf-8")
     assert 'id="pack-topic-picker"' in body
@@ -802,12 +798,12 @@ def test_pack_builder_page_renders_multi_topic_checkboxes_and_js_wiring(client, 
 
 
 def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
-    client, db, settings, make_source_problem, override_fake_provider
+    client, db, club_admin_user, make_source_problem, override_fake_provider
 ):
     from trainer.models import Puzzle
     from trainer.problem_bank import normalize_atcoder_difficulty
 
-    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    client.force_login(club_admin_user)
     dp_in = make_source_problem(
         external_id="cf:1300MT1", raw_difficulty=1300, normalized_difficulty=1300, topics=["dp"]
     )
@@ -840,7 +836,7 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
 
     # 1. Combined multi-tag + custom min-max shortage failure (3 match, need 4) -> 0 Puzzles created
     short = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "platform": "codeforces",
             "band": "custom",
@@ -850,7 +846,6 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
             "count": "4",
             "title": "Too Few Combined",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert short.status_code == 200
     short_html = short.content.decode("utf-8")
@@ -861,7 +856,7 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
 
     # 2. Multi-tag zero match -> no_match, 0 Puzzles created
     empty = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "platform": "codeforces",
             "band": "all",
@@ -869,7 +864,6 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
             "count": "2",
             "title": "No Matching Tags",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert empty.status_code == 200
     assert 'data-empty-reason="no_match"' in empty.content.decode("utf-8")
@@ -877,7 +871,7 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
 
     # 3. Multi-tag on untagged AtCoder -> empty_atcoder_topic mentioning both tags
     ac_empty = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "platform": "atcoder",
             "band": "all",
@@ -885,7 +879,6 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
             "count": "2",
             "title": "AC Multi",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert ac_empty.status_code == 200
     ac_html = ac_empty.content.decode("utf-8")
@@ -895,7 +888,7 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
 
     # 4. Valid multi-tag OR + custom range preview preserves ALL selected topics across swap
     preview = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "platform": "codeforces",
             "band": "custom",
@@ -905,7 +898,6 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
             "count": "2",
             "title": "DP + Greedy Pack",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert preview.status_code == 200
     preview_html = preview.content.decode("utf-8")
@@ -922,7 +914,7 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
 
     # 5. Swap respects BOTH selected topics and custom range
     swap_ok = client.post(
-        "/api/packs/swap",
+        "/club/api/packs/swap",
         {
             "title": "DP + Greedy Pack",
             "slot_index": "0",
@@ -933,7 +925,6 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
             "topics": ["dp", "greedy"],
             "puzzle_ids": ids,
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert swap_ok.status_code == 200
     swap_html = swap_ok.content.decode("utf-8")
@@ -950,7 +941,7 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
 
     # 6. Swap when all 3 matching puzzles are already in a 3-puzzle pack fails gracefully & preserves preview
     full_preview = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {
             "platform": "codeforces",
             "band": "custom",
@@ -960,7 +951,6 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
             "count": "3",
             "title": "Full 3",
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     full_ids = re.findall(
         r'name="puzzle_ids"\s+value="([a-z0-9]{8})"',
@@ -969,7 +959,7 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
     assert len(full_ids) == 3
 
     swap_exhausted = client.post(
-        "/api/packs/swap",
+        "/club/api/packs/swap",
         {
             "title": "Full 3",
             "slot_index": "1",
@@ -980,7 +970,6 @@ def test_pack_preview_and_swap_multi_tag_or_and_combined_filter_failures(
             "topics": ["dp", "greedy"],
             "puzzle_ids": full_ids,
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert swap_exhausted.status_code == 200
     exhausted_html = swap_exhausted.content.decode("utf-8")
@@ -1052,11 +1041,11 @@ def test_top_nav_css_prevents_brand_logo_brackets_from_wrapping_on_mobile():
 
 
 def test_pack_preview_and_swap_display_problem_title_with_slot_and_platform_label(
-    client, db, settings, make_source_problem, override_fake_provider
+    client, db, club_admin_user, make_source_problem, override_fake_provider
 ):
     from trainer.models import Puzzle
 
-    settings.PACK_ADMIN_PASSPHRASE = "officers-only"
+    client.force_login(club_admin_user)
     titles = ["Orac and Models", "Flipping Game", "BerSU Ball"]
     for i, title in enumerate(titles):
         make_source_problem(
@@ -1068,9 +1057,8 @@ def test_pack_preview_and_swap_display_problem_title_with_slot_and_platform_labe
     override_fake_provider(_ExplodingProvider())
 
     preview = client.post(
-        "/api/packs/preview",
+        "/club/api/packs/preview",
         {"platform": "codeforces", "band": "all", "count": "2", "title": "Club Set", "blind_mode": "1"},
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert preview.status_code == 200
     preview_html = preview.content.decode("utf-8")
@@ -1087,7 +1075,7 @@ def test_pack_preview_and_swap_display_problem_title_with_slot_and_platform_labe
     assert f"<strong>#2 (CF 2100): {by_id[ids[1]]}</strong>" in preview_html
 
     swap = client.post(
-        "/api/packs/swap",
+        "/club/api/packs/swap",
         {
             "title": "Club Set",
             "slot_index": "0",
@@ -1096,7 +1084,6 @@ def test_pack_preview_and_swap_display_problem_title_with_slot_and_platform_labe
             "blind_mode": "1",
             "puzzle_ids": ids,
         },
-        HTTP_X_PACK_PASSPHRASE="officers-only",
     )
     assert swap.status_code == 200
     swap_html = swap.content.decode("utf-8")

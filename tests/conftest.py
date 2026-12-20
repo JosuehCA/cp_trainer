@@ -1,6 +1,63 @@
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _disable_secure_cookies_in_tests(settings):
+    settings.SESSION_COOKIE_SECURE = False
+    settings.CSRF_COOKIE_SECURE = False
+
+
+@pytest.fixture
+def make_user(db):
+    from django.contrib.auth import get_user_model
+
+    User = get_user_model()
+    counter = {"n": 0}
+
+    def _create(**overrides):
+        counter["n"] += 1
+        idx = counter["n"]
+        password = overrides.pop("password", "StrongPass!2026")
+        username = overrides.pop("username", f"user_{idx}")
+        is_superuser = overrides.pop("is_superuser", False)
+        if is_superuser:
+            user = User.objects.create_superuser(
+                username=username,
+                email=overrides.pop("email", f"{username}@example.com"),
+                password=password,
+                **overrides,
+            )
+            return user
+        return User.objects.create_user(
+            username=username,
+            email=overrides.pop("email", f"{username}@example.com"),
+            password=password,
+            **overrides,
+        )
+
+    return _create
+
+
+@pytest.fixture
+def trainee_user(make_user):
+    return make_user(username="trainee_public", is_approved_by_club=False)
+
+
+@pytest.fixture
+def approved_trainee_user(make_user):
+    return make_user(username="trainee_club", is_approved_by_club=True)
+
+
+@pytest.fixture
+def club_admin_user(make_user):
+    return make_user(username="club_lead", is_staff=True, is_approved_by_club=True)
+
+
+@pytest.fixture
+def superadmin_user(make_user):
+    return make_user(username="owner_super", is_superuser=True)
+
+
 @pytest.fixture
 def make_source_problem(db):
     from trainer.models import SourceProblem
