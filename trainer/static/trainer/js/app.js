@@ -61,8 +61,6 @@
   function loadState() {
     const empty = {
       rating: DEFAULT_RATING,
-      streak: 0,
-      lastSolvedDate: null,
       totalSolved: 0,
       seenSourceIds: [],
       puzzleHistory: {},
@@ -86,34 +84,13 @@
     }
   }
 
-  function todayIso() {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  }
-
-  function yesterdayIso() {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${y}-${m}-${day}`;
-  }
-
   function syncHeaderStats() {
     const state = loadState();
     const navRating = document.getElementById("nav-rating-val");
-    const navStreak = document.getElementById("nav-streak-val");
     const dlgRating = document.getElementById("dlg-rating-val");
-    const dlgStreak = document.getElementById("dlg-streak-val");
     const dlgSolved = document.getElementById("dlg-solved-val");
     if (navRating) navRating.textContent = String(state.rating);
-    if (navStreak) navStreak.textContent = String(state.streak);
     if (dlgRating) dlgRating.textContent = String(state.rating);
-    if (dlgStreak) dlgStreak.textContent = String(state.streak);
     if (dlgSolved) dlgSolved.textContent = String(state.totalSolved);
 
     const ratingInput = document.getElementById("filter-player-rating");
@@ -178,17 +155,6 @@
     } catch {
       // Ignore KaTeX edge-case parse failures gracefully
     }
-  }
-
-  function updateStreakOnSolve(state) {
-    const today = todayIso();
-    if (state.lastSolvedDate === today) return;
-    if (state.lastSolvedDate === yesterdayIso()) {
-      state.streak = (state.streak || 0) + 1;
-    } else {
-      state.streak = 1;
-    }
-    state.lastSolvedDate = today;
   }
 
   function computeEloDelta(playerRating, puzzleRating, outcomeKind, attemptNumber, hintsUsed) {
@@ -277,7 +243,6 @@
       entry.scored = true;
       if (outcomeKind === "solved") {
         state.totalSolved = (state.totalSolved || 0) + 1;
-        updateStreakOnSolve(state);
       }
       if (isRated) {
         const delta = computeEloDelta(

@@ -95,7 +95,7 @@ Two Python stack options were also weighed (after ruling out Node/TypeScript/Rea
 - **Modes & Filter controls:**
   - **Rated vs. Practice mode [User-decided: Lichess-style anti-farming]:**
     - **Rated mode (default):** Automatically draws random-topic puzzles near the player's current local rating (`your_rating ± 150`, widening cleanly to `±300` then full pool if all nearby problems have been seen) and updates local Elo (`K = 32`). Prevents Elo farming on easy custom ranges.
-    - **Practice mode (Unrated):** Selecting any manual difficulty band, custom min–max range, or specific topic runs in **Practice (Unrated)**—still tracking daily streak, total solved, and history with zero Elo change.
+    - **Practice mode (Unrated):** Selecting any manual difficulty band, custom min–max range, or specific topic runs in **Practice (Unrated)**—still tracking total solved and history with zero Elo change.
   - **Difficulty (in Practice mode) [User-decided + Architect's call]:**
     - **`All ratings (Truly Random)` [User-decided]:** Draws from the entire problem bank across all ratings.
     - **Preset bands [Architect's call]:** Unified onto a CF-equivalent numeric scale—`Warm-up (800–1100)`, `Club Core (1100–1500)`, `Contest Solid (1500–1900)`, `Hard (1900–2300)`. Because Kenkoooo AtCoder difficulties sit ~400–500 points below equivalent Codeforces ratings in beginner/club tiers (e.g., beginner ABCs `< 400`, AtCoder `800` ≈ CF `1300`), ingestion stores both `raw_difficulty` and a CF-equivalent `normalized_difficulty`. Rated mode, preset bands, and solo Elo use `normalized_difficulty`, while badges display the authentic platform rating (`CF 1400`, `AtCoder 950 (Green)`).
@@ -135,9 +135,9 @@ Shown on `solved`, `revealed`, or after Attempt 3:
   - **Next Puzzle:** Draws the next puzzle immediately from DB (**0 AI calls**—no background prefetch needed).
 
 ### 5.5 Solo Progression (Zero Login)
-Stored in `localStorage` on the player's phone **[User-decided: local rating/streaks, zero accounts]**:
+Stored in `localStorage` on the player's phone **[User-decided: local rating/history, zero accounts]**:
 - **Practice Rating [User-decided: starts at `800`, Rated mode only]:** Starts at `800` (matching the Codeforces rated problem floor) and adjusts **only** after **Rated mode** solo puzzles (auto-matched near `your_rating ± 150`, random topic) using a standard Elo update (`K = 32`) weighted by puzzle `normalized_difficulty`, attempts used, and hints used (reveals/failed Attempt 3 count as a loss; reported puzzles don't penalize rating; Practice mode & shared packs are always Unrated `±0`). Resettable anytime.
-- **Streak & History:** Daily solve streak, total puzzles solved, and a local list of seen `source_problem_id`s (sent as an exclusion list on solo draws to prevent repeats) plus a simple History drawer to revisit past puzzles.
+- **Solved Count & History:** Total puzzles solved and a local list of seen `source_problem_id`s (sent as an exclusion list on solo draws to prevent repeats) plus a simple History drawer to revisit past puzzles.
 
 ### 5.6 Shareable Puzzles & Club Mini-Packs
 **[User-decided: Option 2 + officer passphrase for creation]**
@@ -211,7 +211,7 @@ Single clean Python / Django project (`cp_trainer`) organized into focused modul
    - Layered throttling applies only when an actual AI call is needed (`attempt`, and cache-miss `hint`/`reveal`): per-client anonymous session cookie/token + NAT-tolerant per-IP ceiling (sized for ~40 club users behind one school Wi-Fi IP) + `DailyAIUsage` global daily budget cap. Cached hints, cached reveals, and all puzzle draws bypass AI throttling.
 
 5. **Frontend (`trainer/templates/`, `trainer/static/`):**
-   - Mobile-first dark-mode UI (`max-width: 640px` centered on desktop, full-bleed on phones), built with Django templates, **HTMX** (zero page reloads on submit/hint/reveal/next), KaTeX math rendering, and small vanilla JS for `localStorage` (rating, streak, history, seen IDs, pack progress), Web Share/clipboard copy, and PWA manifest/service worker (no background prefetch).
+   - Mobile-first dark-mode UI (`max-width: 640px` centered on desktop, full-bleed on phones), built with Django templates, **HTMX** (zero page reloads on submit/hint/reveal/next), KaTeX math rendering, and small vanilla JS for `localStorage` (rating, history, seen IDs, pack progress), Web Share/clipboard copy, and PWA manifest/service worker (no background prefetch).
    - Static files served directly by Django via **WhiteNoise**—no separate CDN or frontend build tool required.
 
 ### 6.2 Key Security & Reliability Invariants
@@ -219,7 +219,7 @@ Single clean Python / Django project (`cp_trainer`) organized into focused modul
 - Visiting `/p/:puzzleId` never exposes another user's attempts or leaks the solution from the server to a new visitor; if the current visitor already played/solved that puzzle on their device, the client restores their own saved history (and earned solution/takeaway) from `localStorage` with an option to replay fresh.
 - Published packs (`/pack/:packCode`) are immutable once saved.
 - `PACK_ADMIN_PASSPHRASE` check uses constant-time comparison (`secrets.compare_digest`).
-- All AI calls enforce strict timeouts and graceful error/retry messages in the UI without losing the player's typed draft or hurting their streak.
+- All AI calls enforce strict timeouts and graceful error/retry messages in the UI without losing the player's typed draft.
 - Automated tests (`pytest` / Django test runner) use a deterministic fake `LLMProvider` so all tests run fast and offline, covering: memoized random selection & exclusions, AtCoder difficulty normalization, Pydantic schema validation, coaching attempt limits & solution non-leakage, passphrase gating, throttling/budget caps, and end-to-end Django view/HTMX flows.
 
 ---

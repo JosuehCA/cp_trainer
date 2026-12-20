@@ -1107,3 +1107,30 @@ def test_pack_preview_and_swap_display_problem_title_with_slot_and_platform_labe
     new_title = Puzzle.objects.select_related("source_problem").get(pk=swapped_ids[0]).source_problem.title
     assert new_title != by_id[ids[0]]
     assert f"<strong>#1 (CF 2100): {new_title}</strong>" in swap_html
+
+
+def test_streaks_feature_is_removed_from_ui_css_and_client_js(client, db):
+    response = client.get("/")
+    assert response.status_code == 200
+    body = response.content.decode("utf-8")
+    assert 'id="nav-rating-pill"' in body
+    assert 'id="dlg-rating-val"' in body
+    assert 'id="dlg-solved-val"' in body
+    assert "nav-streak-pill" not in body
+    assert "nav-streak-val" not in body
+    assert "dlg-streak-val" not in body
+    assert "Daily Streak" not in body
+    assert "🔥" not in body
+
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "trainer" / "static" / "trainer" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "streak" not in js.lower()
+    assert "lastSolvedDate" not in js
+    assert "todayIso" not in js
+    assert "yesterdayIso" not in js
+    assert "totalSolved" in js
+
+    css = (root / "trainer" / "static" / "trainer" / "css" / "app.css").read_text(encoding="utf-8")
+    match = re.search(r"\.stats-grid\s*\{([^}]*)\}", css)
+    assert match is not None
+    assert "grid-template-columns: repeat(2, 1fr)" in match.group(1)
