@@ -148,6 +148,10 @@ def test_login_safe_next_logout_post_only_and_settings_actions(client, db, make_
     assert login_resp.status_code == 302
     assert login_resp["Location"] == "/"
 
+    # Settings page must not autofocus the Current Password input
+    settings_html = client.get("/accounts/settings/").content.decode("utf-8")
+    assert "autofocus" not in settings_html
+
     # Profile update
     prof = client.post(
         "/accounts/settings/",

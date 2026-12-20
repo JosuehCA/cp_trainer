@@ -78,6 +78,7 @@ class ProfileUpdateForm(forms.ModelForm):
 class StyledPasswordChangeForm(PasswordChangeForm):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        self.fields["old_password"].widget.attrs.pop("autofocus", None)
         self.fields["old_password"].widget.attrs.update({"autocomplete": "current-password"})
         self.fields["new_password1"].widget.attrs.update({"autocomplete": "new-password"})
         self.fields["new_password2"].widget.attrs.update({"autocomplete": "new-password"})
