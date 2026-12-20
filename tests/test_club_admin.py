@@ -55,10 +55,12 @@ def test_club_lead_manages_trainees_and_packs_but_blocked_from_admin_and_system_
     other_admin = make_user(username="second_lead", is_staff=True, is_approved_by_club=True)
     client.force_login(club_admin_user)
 
-    # Dashboard, packs list, users list all accessible; System tab hidden
+    # Dashboard, packs list, users list all accessible; System tab & AI calls card hidden for leads
     dash = client.get("/club/")
     assert dash.status_code == 200
-    assert "/club/system/" not in dash.content.decode("utf-8")
+    dash_html = dash.content.decode("utf-8")
+    assert "/club/system/" not in dash_html
+    assert "Today's AI Calls" not in dash_html
 
     # Lead creates a new approved trainee
     create_resp = client.post(
@@ -241,6 +243,10 @@ def test_superadmin_system_controls_and_health_snapshot_partition(
     client, db, trainee_user, approved_trainee_user, club_admin_user, superadmin_user
 ):
     client.force_login(superadmin_user)
+
+    super_dash = client.get("/club/")
+    assert super_dash.status_code == 200
+    assert "Today's AI Calls" in super_dash.content.decode("utf-8")
 
     get_sys = client.get("/club/system/")
     assert get_sys.status_code == 200

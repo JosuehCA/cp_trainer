@@ -17,7 +17,7 @@
     </span>
   </div>
 
-  <div class="admin-metrics-grid">
+  <div class="admin-metrics-grid{% if not request.user.is_superuser %} admin-metrics-grid--three{% endif %}">
     <div class="stat-box">
       <span class="stat-label">Approved Trainees</span>
       <strong class="stat-big">{{ health.approved_trainees }}</strong>
@@ -30,10 +30,12 @@
       <span class="stat-label">Club Packs</span>
       <strong class="stat-big">{{ health.packs }}</strong>
     </div>
+    {% if request.user.is_superuser %}
     <div class="stat-box">
       <span class="stat-label">Today's AI Calls</span>
       <strong class="stat-big">{{ health.total_ai_calls }} / {{ health.effective_daily_budget }}</strong>
     </div>
+    {% endif %}
   </div>
 
   <div class="action-row">

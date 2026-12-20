@@ -1346,8 +1346,13 @@ dialog::backdrop {
   margin-bottom: 0.9rem;
 }
 
+.admin-metrics-grid--three {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 @media (max-width: 420px) {
-  .admin-metrics-grid {
+  .admin-metrics-grid,
+  .admin-metrics-grid--three {
     grid-template-columns: 1fr;
   }
 }
