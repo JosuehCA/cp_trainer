@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import psycopg_pool
+from django.db import connection
 from django.db.backends.postgresql.base import DatabaseWrapper as PostgresDatabaseWrapper
 from django.db.utils import ConnectionHandler
+from django.test.utils import CaptureQueriesContext
 
+from accounts.models import SiteControl
+from club_admin.services import get_system_health_snapshot
 from config.settings import _build_database_config
+from trainer.models import DailyAIUsage, Pack, Puzzle
+from trainer.services import publish_pack
 
 
 def test_postgres_database_config_enables_psycopg_pool_health_checks_and_supavisor_cursors(
@@ -66,3 +72,90 @@ def test_sqlite_fallback_config_has_no_postgres_pool_option():
     cfg = _build_database_config("", debug=True)
     assert cfg["ENGINE"] == "django.db.backends.sqlite3"
     assert "OPTIONS" not in cfg or "pool" not in cfg["OPTIONS"]
+
+
+def test_club_dashboard_query_budget_and_skips_unused_system_metrics(
+    client, db, trainee_user, approved_trainee_user, club_admin_user, superadmin_user, make_source_problem
+):
+    SiteControl.get_solo()
+    s1 = make_source_problem(external_id="cf:1500P1")
+    s2 = make_source_problem(external_id="cf:1500P2")
+    p1 = Puzzle.objects.create(source_problem=s1, prompt_version="v4", brief=s1.title)
+    p2 = Puzzle.objects.create(source_problem=s2, prompt_version="v4", brief=s2.title)
+    publish_pack("Perf Pack", [p1.id, p2.id], created_by=club_admin_user)
+
+    # Non-superadmin Club Lead: auth + SiteControl + 1 trainee aggregate + pack count + recent packs <= 5
+    client.force_login(club_admin_user)
+    with CaptureQueriesContext(connection) as lead_queries:
+        lead_resp = client.get("/club/")
+    assert lead_resp.status_code == 200
+    assert len(lead_queries) <= 5
+    lead_sql = "\n".join(q["sql"] for q in lead_queries)
+    assert "trainer_dailyaiusage" not in lead_sql
+    assert "trainer_sourceproblem" not in lead_sql
+    assert "trainer_userpuzzleprogress" not in lead_sql
+    assert "pg_database_size" not in lead_sql
+    lead_html = lead_resp.content.decode("utf-8")
+    assert "Perf Pack" in lead_html
+
+    # Superadmin: same + DailyAIUsage <= 6
+    client.force_login(superadmin_user)
+    with CaptureQueriesContext(connection) as super_queries:
+        super_resp = client.get("/club/")
+    assert super_resp.status_code == 200
+    assert len(super_queries) <= 6
+    super_sql = "\n".join(q["sql"] for q in super_queries)
+    assert "trainer_sourceproblem" not in super_sql
+    assert "trainer_userpuzzleprogress" not in super_sql
+    assert "pg_database_size" not in super_sql
+    assert "Today's AI Calls" in super_resp.content.decode("utf-8")
+
+
+def test_club_system_control_query_budget_and_accurate_counts(
+    client, db, trainee_user, approved_trainee_user, club_admin_user, superadmin_user, make_user
+):
+    SiteControl.get_solo()
+    make_user(username="inactive_perf", is_active=False, is_approved_by_club=False)
+    DailyAIUsage.objects.create(date="2026-12-20", generation_calls=2, coaching_calls=3)
+
+    client.force_login(superadmin_user)
+    with CaptureQueriesContext(connection) as ctx:
+        resp = client.get("/club/system/")
+    assert resp.status_code == 200
+    # auth + SiteControl (once!) + DailyAIUsage + 1 User aggregate + 1 combined table counts = 5
+    assert len(ctx) <= 5
+    site_control_queries = [q for q in ctx if "accounts_sitecontrol" in q["sql"]]
+    assert len(site_control_queries) == 1
+
+    snap = get_system_health_snapshot()
+    assert snap["superadmin_count"] == 1
+    assert snap["admin_count"] == 1
+    assert snap["approved_trainees"] == 1
+    assert snap["unapproved_trainees"] == 2
+    assert snap["inactive_users"] == 1
+    assert snap["total_users"] == 5
+
+
+def test_club_users_list_defers_seen_source_ids_and_password_columns(
+    client, db, club_admin_user, trainee_user
+):
+    trainee_user.seen_source_ids = [1, 2, 3, 4, 5]
+    trainee_user.save(update_fields=["seen_source_ids"])
+
+    client.force_login(club_admin_user)
+    with CaptureQueriesContext(connection) as ctx:
+        resp = client.get("/club/users/")
+    assert resp.status_code == 200
+    assert f"@{trainee_user.username}" in resp.content.decode("utf-8")
+
+    # Find the paginated SELECT on accounts_user (not the auth lookup by id and not COUNT(*))
+    list_queries = [
+        q["sql"]
+        for q in ctx
+        if "FROM \"accounts_user\"" in q["sql"]
+        and "COUNT(*)" not in q["sql"]
+        and "ORDER BY" in q["sql"]
+    ]
+    assert len(list_queries) == 1
+    assert "seen_source_ids" not in list_queries[0]
+    assert '"password"' not in list_queries[0]

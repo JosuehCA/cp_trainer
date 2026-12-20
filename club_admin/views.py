@@ -18,6 +18,7 @@ from club_admin.forms import AdminCreateUserForm, AdminPasswordResetForm, SiteCo
 from club_admin.services import (
     create_user_by_admin,
     delete_user_by_superadmin,
+    get_dashboard_summary,
     get_system_health_snapshot,
     reset_user_password_by_admin,
     set_user_active,
@@ -96,7 +97,7 @@ def _format_validation_error(exc: ValidationError) -> str:
 @club_admin_required
 @require_GET
 def dashboard_view(request: HttpRequest) -> HttpResponse:
-    health = get_system_health_snapshot()
+    health = get_dashboard_summary(include_ai_usage=request.user.is_superuser)
     recent_packs = (
         Pack.objects.select_related("created_by")
         .annotate(puzzle_count=Count("pack_puzzles"))
@@ -285,7 +286,10 @@ def api_pack_publish(request: HttpRequest) -> HttpResponse:
 
 
 def _filter_users_queryset(query: str, tab: str):
-    qs = User.objects.all().order_by("-is_superuser", "-is_staff", "username")
+    qs = (
+        User.objects.defer("seen_source_ids", "password")
+        .order_by("-is_superuser", "-is_staff", "username")
+    )
     if tab == "approved":
         qs = qs.filter(is_staff=False, is_superuser=False, is_approved_by_club=True)
     elif tab == "public":
@@ -514,7 +518,7 @@ def system_control_view(request: HttpRequest) -> HttpResponse:
             }
         )
 
-    health = get_system_health_snapshot()
+    health = get_system_health_snapshot(site_control=control)
     return render(
         request,
         "club_admin/system_control.html",

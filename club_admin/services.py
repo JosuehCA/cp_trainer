@@ -7,6 +7,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, connection, transaction
+from django.db.models import Count, Q
 from django.utils import timezone
 
 from accounts.models import SiteControl
@@ -200,27 +201,106 @@ def _measure_database_size_bytes() -> int | None:
     return None
 
 
-def get_system_health_snapshot() -> dict[str, Any]:
+def _fetch_table_counts_and_db_size() -> tuple[int, int, int, int, int | None]:
+    qn = connection.ops.quote_name
+    t_source = qn(SourceProblem._meta.db_table)
+    t_puzzle = qn(Puzzle._meta.db_table)
+    t_pack = qn(Pack._meta.db_table)
+    t_progress = qn(UserPuzzleProgress._meta.db_table)
+    counts_select = (
+        f"(SELECT COUNT(*) FROM {t_source}), "
+        f"(SELECT COUNT(*) FROM {t_puzzle}), "
+        f"(SELECT COUNT(*) FROM {t_pack}), "
+        f"(SELECT COUNT(*) FROM {t_progress})"
+    )
+
+    if connection.vendor == "postgresql":
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(f"SELECT {counts_select}, pg_database_size(current_database())")
+                row = cursor.fetchone()
+                if row is not None:
+                    db_size = int(row[4]) if row[4] is not None else None
+                    return int(row[0]), int(row[1]), int(row[2]), int(row[3]), db_size
+        except Exception:
+            pass
+
+    with connection.cursor() as cursor:
+        cursor.execute(f"SELECT {counts_select}")
+        row = cursor.fetchone()
+    if row is not None:
+        return (
+            int(row[0]),
+            int(row[1]),
+            int(row[2]),
+            int(row[3]),
+            _measure_database_size_bytes(),
+        )
+    return (
+        SourceProblem.objects.count(),
+        Puzzle.objects.count(),
+        Pack.objects.count(),
+        UserPuzzleProgress.objects.count(),
+        _measure_database_size_bytes(),
+    )
+
+
+def get_dashboard_summary(*, include_ai_usage: bool = False) -> dict[str, Any]:
     site_control = SiteControl.get_solo()
+    trainee_counts = User.objects.filter(is_staff=False, is_superuser=False).aggregate(
+        approved_trainees=Count("id", filter=Q(is_approved_by_club=True)),
+        unapproved_trainees=Count("id", filter=Q(is_approved_by_club=False)),
+    )
+    summary: dict[str, Any] = {
+        "site_control": site_control,
+        "approved_trainees": trainee_counts["approved_trainees"],
+        "unapproved_trainees": trainee_counts["unapproved_trainees"],
+        "packs": Pack.objects.count(),
+    }
+    if include_ai_usage:
+        today = timezone.localdate()
+        usage = DailyAIUsage.objects.filter(date=today).first()
+        summary["total_ai_calls"] = usage.total_calls if usage else 0
+        summary["effective_daily_budget"] = effective_daily_ai_budget(site_control)
+    return summary
+
+
+def get_system_health_snapshot(*, site_control: SiteControl | None = None) -> dict[str, Any]:
+    control = site_control if site_control is not None else SiteControl.get_solo()
     today = timezone.localdate()
     usage = DailyAIUsage.objects.filter(date=today).first()
     gen_calls = usage.generation_calls if usage else 0
     coach_calls = usage.coaching_calls if usage else 0
     total_calls = gen_calls + coach_calls
-    effective_budget = effective_daily_ai_budget(site_control)
+    effective_budget = effective_daily_ai_budget(control)
 
-    superadmin_count = User.objects.filter(is_superuser=True).count()
-    admin_count = User.objects.filter(is_staff=True, is_superuser=False).count()
-    approved_trainees = User.objects.filter(
-        is_staff=False, is_superuser=False, is_approved_by_club=True
-    ).count()
-    unapproved_trainees = User.objects.filter(
-        is_staff=False, is_superuser=False, is_approved_by_club=False
-    ).count()
+    user_counts = User.objects.aggregate(
+        superadmin_count=Count("id", filter=Q(is_superuser=True)),
+        admin_count=Count("id", filter=Q(is_staff=True, is_superuser=False)),
+        approved_trainees=Count(
+            "id",
+            filter=Q(is_staff=False, is_superuser=False, is_approved_by_club=True),
+        ),
+        unapproved_trainees=Count(
+            "id",
+            filter=Q(is_staff=False, is_superuser=False, is_approved_by_club=False),
+        ),
+        inactive_users=Count("id", filter=Q(is_active=False)),
+    )
+    superadmin_count = user_counts["superadmin_count"]
+    admin_count = user_counts["admin_count"]
+    approved_trainees = user_counts["approved_trainees"]
+    unapproved_trainees = user_counts["unapproved_trainees"]
     total_users = superadmin_count + admin_count + approved_trainees + unapproved_trainees
-    inactive_users = User.objects.filter(is_active=False).count()
+    inactive_users = user_counts["inactive_users"]
 
-    db_size_bytes = _measure_database_size_bytes()
+    (
+        source_problems,
+        puzzles,
+        packs,
+        progress_rows,
+        db_size_bytes,
+    ) = _fetch_table_counts_and_db_size()
     db_size_mb = round(db_size_bytes / (1024 * 1024), 2) if db_size_bytes is not None else None
     db_usage_pct = (
         min(100.0, round((db_size_bytes / SUPABASE_FREE_LIMIT_BYTES) * 100, 1))
@@ -229,7 +309,7 @@ def get_system_health_snapshot() -> dict[str, Any]:
     )
 
     return {
-        "site_control": site_control,
+        "site_control": control,
         "today_date": today,
         "generation_calls": gen_calls,
         "coaching_calls": coach_calls,
@@ -241,10 +321,10 @@ def get_system_health_snapshot() -> dict[str, Any]:
         "unapproved_trainees": unapproved_trainees,
         "total_users": total_users,
         "inactive_users": inactive_users,
-        "source_problems": SourceProblem.objects.count(),
-        "puzzles": Puzzle.objects.count(),
-        "packs": Pack.objects.count(),
-        "progress_rows": UserPuzzleProgress.objects.count(),
+        "source_problems": source_problems,
+        "puzzles": puzzles,
+        "packs": packs,
+        "progress_rows": progress_rows,
         "db_vendor": connection.vendor,
         "db_size_bytes": db_size_bytes,
         "db_size_mb": db_size_mb,
