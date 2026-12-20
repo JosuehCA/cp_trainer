@@ -1,17 +1,37 @@
 # CP Trainer
 
-A phone-first, AI-backed competitive programming puzzle trainer built with **Django + HTMX + OpenAI (`openai` Responses API, `gpt-5.6-terra`)**. It turns real Codeforces and AtCoder problems into focused **1–3 minute** pure problem-solving drills—opening any puzzle instantaneously from the DB with **0 AI calls** and evaluating your algorithmic idea in plain English, pseudocode, or math shorthand with Socratic coaching (up to 3 turns).
+A phone-first, AI-backed competitive programming puzzle trainer built with **Django 5 + HTMX + OpenAI Responses API (`gpt-5.6-terra`)**. It turns real Codeforces and AtCoder problems into focused **1–3 minute** pure problem-solving drills—opening any puzzle instantaneously from the database with **0 AI calls** and evaluating your algorithmic reasoning (plain English, pseudocode, or math shorthand) with Socratic coaching in up to 3 turns.
 
-- **Rated vs. Practice mode:** Rated mode auto-matches random-topic puzzles near your local Elo (starts at `800`) to prevent rating farming; Practice mode lets you drill any difficulty band, custom range, or any of the 36 official Codeforces topics.
-- **Blind mode:** Hide platform & rating badges before starting so difficulty never biases your thinking.
-- **Zero-login playing & sharing:** Open `/p/<id>` for a direct puzzle or `/pack/<code>` for a club mini-pack. Only creating club packs (`/packs/new`) is gated by a shared officer passphrase (`PACK_ADMIN_PASSPHRASE`).
-- **$0/month cloud ready:** SQLite locally, **Supabase Free Tier PostgreSQL** in production.
+## Key Features
+
+- **Instant 0-AI-call puzzle opening:** Renders verbatim official Codeforces & AtCoder problem statements, constraints, diagrams, KaTeX math, and official sample test cases directly from the DB.
+- **Socratic AI coaching & lazy caching:** Evaluates your idea in 1 LLM call per turn (up to 3 turns). Progressive hints (2) and conceptual takeaways are generated lazily on first demand and cached per puzzle so all subsequent visitors consume **0 AI calls**.
+- **Rated, Practice & Blind modes:**
+  - **Rated** auto-matches random-topic puzzles near your Elo (starts at `800`, `K = 32`) to prevent rating farming.
+  - **Practice** lets you drill preset bands, custom CF-scale min–max ranges, or any of the 36 official non-interactive Codeforces tags.
+  - **Blind mode** hides platform, title, and rating badges until resolution.
+- **Guest play + cross-device account sync:** Play immediately with zero login (browser `localStorage`), or sign up / log in to sync your Elo, solved count, seen list, puzzle history, and club pack progress across devices—with an explicit, previewed one-click import for existing browser progress.
+- **3-tier roles & isolated `/club/` Admin workspace:**
+  - **Trainees** play, sync progress, manage their own account settings (`/accounts/settings/`), and carry an `is_approved_by_club` flag distinguishing approved club members from public signups.
+  - **Club Leads (Admins)** get everything a Trainee can do plus `/club/` tools: creating immutable shareable **Club Mini-Packs** (`/club/packs/new`, `/pack/<code>`), viewing published packs, and creating/approving/deactivating/resetting passwords for Trainee accounts.
+  - **Superadmin** gets full Admin capabilities plus Admin role governance, permanent account deletion, live AI Safe Mode & club-only quota cutoffs (`open` / `club_only` / `safe_mode`), public signup toggle, daily AI budget override, and live quota & database storage health monitoring (`/club/system/`).
 
 ---
 
-## 1. Local Quickstart (SQLite)
+## Roles & Access Matrix
 
-Requires Python 3.12+.
+| Role | Django Flags | Capabilities |
+|---|---|---|
+| **Guest** | Anonymous | Solo play, `/p/<id>`, `/pack/<code>` using local browser storage (`localStorage`). |
+| **Trainee** | `is_staff=False, is_superuser=False` | Synced Elo, history, pack progress, self-service `/accounts/settings/`. Tagged with `is_approved_by_club` (`False` on public self-signup). |
+| **Club Lead (Admin)** | `is_staff=True, is_superuser=False` | Full Trainee flow + `/club/` Overview, Club Pack Builder & pack list, and Trainee account management (create, approve, deactivate, reset password). |
+| **Superadmin** | `is_superuser=True, is_staff=True` | Full Admin flow + Admin create/promote/demote/deactivate/delete, `Today's AI Calls` overview metric, and `/club/system/` live AI cutoffs, signup toggle, budget override, and DB size health. |
+
+---
+
+## Local Quickstart
+
+Requires Python 3.12+. Uses zero-config SQLite locally (`db.sqlite3`) and supports PostgreSQL via `DATABASE_URL`.
 
 ```bash
 # 1. Create virtualenv and install dependencies
@@ -21,11 +41,12 @@ pip install -e ".[dev]"
 
 # 2. Configure environment
 cp .env.example .env
-# Edit .env and set OPENAI_API_KEY (default model: gpt-5.6-terra; optional OPENAI_BASE_URL)
+# Set OPENAI_API_KEY in .env (default model: gpt-5.6-terra; optional OPENAI_BASE_URL)
 
-# 3. Migrate, seed the 20 bundled CF/AtCoder starter problems, and run
+# 3. Migrate, seed the 20 bundled CF/AtCoder starter problems, create a Superadmin, and run
 python manage.py migrate
 python manage.py seed_starter
+python manage.py createsuperuser
 python manage.py runserver
 ```
 
@@ -39,26 +60,29 @@ pytest -v
 
 ---
 
-## 2. Expanding the Problem Bank (`ingest` & `import_tags`)
+## Expanding the Problem Bank (`ingest` & `import_tags`)
 
-The starter seed ships 20 real attributed Codeforces & AtCoder problems so you can play immediately. To pull hundreds or thousands more real problems:
+The starter seed ships 20 real attributed Codeforces & AtCoder problems so local dev works offline immediately. To pull hundreds or thousands more real problems:
 
 ```bash
-# Pull Codeforces problems with editorials (open-r1/codeforces, CC-BY-4.0)
+# Codeforces problems with editorials (open-r1/codeforces, CC-BY-4.0)
 python manage.py ingest --source codeforces --limit 500
 
-# Pull AtCoder problems with English statements + verified C++ AC solutions
+# Repair CF sample explanations / statements from deepmind/code_contests
+python manage.py ingest --source codeforces-notes --limit 500
+
+# AtCoder problems with English statements + verified C++ AC solutions
 # (deepmind/code_contests joined with Kenkoooo difficulty models)
 python manage.py ingest --source atcoder --limit 500
 
-# Backfill real Codeforces/AtCoder sample & problem diagrams (MIT-licensed likaixin/MMCode via HTTP Range requests)
+# Backfill problem/sample diagrams (MIT-licensed likaixin/MMCode via HTTP Range requests)
 python manage.py ingest --source images
 
-# Or pull everything at once:
+# Or run all sources together:
 python manage.py ingest --source all --limit 500
 ```
 
-You can also ingest local JSONL dumps (`--cf-file path.jsonl` / `--atcoder-file path.jsonl`) or merge offline-curated AtCoder tags (`external_id -> list[str]`):
+You can also ingest local JSONL dumps (`--cf-file`, `--atcoder-file`, `--mmcode-file`) or merge offline-curated AtCoder tags (`external_id -> list[str]`):
 
 ```bash
 python manage.py import_tags my_atcoder_tags.json
@@ -66,46 +90,36 @@ python manage.py import_tags my_atcoder_tags.json
 
 ---
 
-## 3. Deploying for \$0/Month (Supabase + Google Cloud Run)
+## How It's Built (Architecture)
 
-### Step A: Create a free PostgreSQL database on Supabase
-1. Go to [supabase.com](https://supabase.com) and create a free account + **New Project** (pick a US region like `us-central1` / `us-east-1` close to your Cloud Run region, and save your database password).
-2. Inside your Supabase project, click **Connect** (top bar) → **Connection String** → choose **Transaction pooler** (port `6543`, IPv4-compatible).
-3. Copy the URI and replace `[YOUR-PASSWORD]` with your database password:
-   ```text
-   postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres?sslmode=require
-   ```
-   *(Django is already configured with `DISABLE_SERVER_SIDE_CURSORS = True` so Supabase's Transaction Pooler works smoothly.)*
-4. **Prevent Supabase's 7-day free-tier pause:** Once deployed, point any free external cron monitor (e.g., [cron-job.org](https://cron-job.org)) at `GET https://<your-service-url>/health/` once every 2–3 days. That endpoint runs `SELECT 1` against Supabase.
+CP Trainer is split into **three cleanly separated Django apps** with a strict one-way dependency direction (`accounts` ← `trainer` ← `club_admin`) so contributors working on trainee gameplay and contributors building club lead tools rarely touch the same files:
 
-### Step B: Deploy on Google Cloud Run (Always Free tier)
-The included `Dockerfile` packages Gunicorn + WhiteNoise listening on `$PORT` and works directly with Cloud Run's Always Free tier (`us-central1` / `us-east1` / `us-west1`):
-
-```bash
-gcloud run deploy cp-trainer \
-  --source . \
-  --region us-central1 \
-  --allow-unauthenticated \
-  --min-instances 0 \
-  --max-instances 1 \
-  --concurrency 80 \
-  --set-env-vars "DEBUG=false,OPENAI_MODEL=gpt-5.6-terra,OPENAI_REASONING_EFFORT_LAZY=low,OPENAI_REASONING_EFFORT_COACH=medium,DAILY_AI_BUDGET=900"
+```text
+config/       Settings, root URL routing, WSGI
+accounts/     1:1 custom User, singleton SiteControl, auth flows, HTMX/JSON role guards
+trainer/      Problem bank, AI engine, gameplay & sync services, trainee views/templates/JS
+club_admin/   Isolated /club/ workspace (Club Packs, User Management, Superadmin System Controls)
 ```
 
-Then set your secrets (`SECRET_KEY`, `DATABASE_URL`, `OPENAI_API_KEY`, `PACK_ADMIN_PASSPHRASE`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, plus optional `OPENAI_BASE_URL`) via Cloud Run environment variables / Secret Manager (or automate deployments on push via GitHub Actions with an Artifact Registry cleanup policy to stay within the 0.5 GB Always Free storage limit).
+### Module Breakdown
 
-- `--max-instances 1 --concurrency 80` keeps all ~40 concurrent club students sharing one container so the in-process AI concurrency semaphore and NAT-safe rate limiter work without Redis.
-- `--min-instances 0` scales to zero when idle (~2–5s wake-up on the first visit).
+- **`accounts/`**
+  - `models.py` — 1:1 `User(AbstractUser)` carrying `is_approved_by_club`, `elo_rating`, `total_solved`, `session_epoch` (mixed into `get_session_auth_hash()` so deactivation permanently invalidates signed cookies even after reactivation), and capped `seen_source_ids` (≤ 500 ints). Also defines the single-row `SiteControl` table for live runtime switches (`ai_access_mode`, `allow_public_signup`, `daily_ai_budget_override`).
+  - `decorators.py` — `@api_login_required`, `@club_admin_required`, and `@superadmin_required` with HTMX-safe (`403` inline banner + `HX-Retarget`) and JSON-safe (`401`) error handling.
+  - `views.py` & `forms.py` — Login, signup (respecting `allow_public_signup`), POST-only logout, and self-service `/accounts/settings/`.
+  - `management/commands/ensure_superadmin.py` — Optional idempotent superadmin bootstrap from environment variables.
+- **`trainer/`**
+  - `models.py` & `problem_bank.py` — `SourceProblem`, `Puzzle`, `Pack`, `PackPuzzle`, `PuzzleReport`, `DailyAIUsage`, and compact `UserPuzzleProgress` (stores outcome, attempts, hints used, and clamped Elo delta without duplicating statement/hint/takeaway text or chat transcripts; pack progress joins `PackPuzzle` × `UserPuzzleProgress`).
+  - `progress_services.py` — Atomic `select_for_update()` Elo sync, idempotent replay, single-refund reporting, pack auto-resume/restore, and strictly validated/clamped local-to-account import (`/api/me/import-local`).
+  - `request_parsing.py` — Pure filter/query form parsers shared cleanly with `club_admin` without view coupling.
+  - `ingestion.py` & `statement_formatter.py` — Deterministic dataset parsers, AtCoder→CF difficulty calibration, and mobile HTML/KaTeX statement formatting.
+  - `ai/` — `LLMProvider` protocol, strict Pydantic output schemas (`HintsSchema`, `TakeawaySchema`, `CoachReplySchema`, `CoachReplyWithTakeawaySchema`), grounded Socratic prompts, and `OpenAIProvider` (Responses API with concurrency semaphore, 1 schema retry, and `INFO` token usage logging).
+  - `services.py` & `throttling.py` — 0-AI-call memoized random draws and pack preview/swap, single-call coaching + lazy caching, NAT-tolerant layered rate limiting (~40 concurrent students on one school Wi-Fi IP), DB-backed daily budget enforcement, and live `safe_mode` / `club_only` cutoffs.
+  - `views.py`, `templates/`, `static/` — Mobile-first dark PWA UI with HTMX partial swaps, KaTeX math rendering, and vanilla JS guest fallback + explicit local progress import preview.
+- **`club_admin/`**
+  - `services.py` — Authoritative RBAC business logic for user management (enforcing Lead vs. Superadmin boundaries and self-lockout protection), live `SiteControl` updates, and DB size / quota health snapshots.
+  - `views.py`, `forms.py`, `templates/` — Dedicated `/club/` UI for Overview, Club Packs (`/club/packs/`, `/club/packs/new`), paginated User Management (`/club/users/`), and Superadmin System Controls (`/club/system/`).
 
-*(Alternative: `render.yaml` is also included if you prefer one-click Render Free Web Service hosting.)*
-
----
-
-## Architecture Overview
-
-- `trainer/models.py` & `trainer/problem_bank.py` — Django ORM tables, AtCoder→CF difficulty normalization, eligibility filters, and uniform random selection.
-- `trainer/ingestion.py` — Deterministic parsers & idempotent upserts for `open-r1/codeforces` and `deepmind/code_contests` + Kenkoooo.
-- `trainer/ai/` — `LLMProvider` abstraction, strict Pydantic output schemas (`HintsSchema`, `TakeawaySchema`, `CoachReplySchema`, `CoachReplyWithTakeawaySchema`), Socratic & grounded prompts, and `OpenAIProvider` (`openai` Responses API running `gpt-5.6-terra` with per-task reasoning effort and `INFO` token usage logging).
-- `trainer/services.py` — Game rules: 0-AI-call memoized random draws and club pack preview/swap, single-call lazy coaching & takeaway caching, lazy hint/reveal caching with AtCoder topic backfill, strict solution non-leakage gating, and immutable club packs.
-- `trainer/throttling.py` — NAT-safe layered throttling (~40 concurrent students on one school Wi-Fi IP), DB-backed `DailyAIUsage` budget cap, and constant-time passphrase verification.
-- `trainer/views.py`, `templates/`, `static/` — Thin HTMX views + mobile-first dark PWA UI (`localStorage` solo Elo/history and `/p/<id>` returning-visitor restore).
+### Database Efficiency Design
+- **Zero session or admin-log tables:** Uses `django.contrib.sessions.backends.signed_cookies` and `CookieStorage` flash messages (omitting `django.contrib.sessions` and `django.contrib.admin` from `INSTALLED_APPS`), avoiding `django_session` and `django_admin_log` completely.
+- **Compact 1:1 user & progress tables:** No separate `UserProfile` or `UserPackProgress` tables, capped `seen_source_ids` (500 ints/user), and ~120 bytes per `UserPuzzleProgress` row.
