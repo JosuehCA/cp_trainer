@@ -1,0 +1,88 @@
+{% extends "club_admin/base_admin.html" %}
+
+{% block title %}System Controls — Superadmin{% endblock %}
+
+{% block admin_content %}
+<section class="card">
+  <h1>Superadmin System Controls</h1>
+  <p class="muted">
+    Changes take effect immediately across all web requests with zero redeploy (stored in a single-row table).
+  </p>
+
+  <form method="post" action="{% url 'club_admin:system_control' %}">
+    {% csrf_token %}
+
+    <fieldset class="radio-fieldset">
+      <legend class="field-label">AI Access Mode / Safe Mode</legend>
+      {% for radio in form.ai_access_mode %}
+        <label class="radio-option-card">
+          {{ radio.tag }}
+          <span>{{ radio.choice_label }}</span>
+        </label>
+      {% endfor %}
+    </fieldset>
+
+    <label class="checkbox-field" for="{{ form.allow_public_signup.id_for_label }}">
+      {{ form.allow_public_signup }}
+      <span>Allow public self-signup at <code>/accounts/signup/</code></span>
+    </label>
+
+    <label class="field" for="{{ form.daily_ai_budget_override.id_for_label }}">
+      <span class="field-label">
+        Daily AI Budget Override (env default: {{ env_daily_budget }})
+      </span>
+      {{ form.daily_ai_budget_override }}
+      {% for err in form.daily_ai_budget_override.errors %}
+        <span class="field-error">{{ err }}</span>
+      {% endfor %}
+    </label>
+
+    <button type="submit" class="btn-primary btn-full">Save System Controls</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Quota &amp; Supabase 0.5 GB Storage Health</h2>
+
+  <div class="storage-meter-block">
+    <div class="storage-meter-header">
+      <span class="field-label">Database Size ({{ health.db_vendor }})</span>
+      <strong>
+        {% if health.db_size_mb is not None %}
+          {{ health.db_size_mb }} MB / {{ health.db_limit_mb }} MB ({{ health.db_usage_pct }}%)
+        {% else %}
+          Unavailable (in-memory DB)
+        {% endif %}
+      </strong>
+    </div>
+    {% if health.db_usage_pct is not None %}
+      <div class="storage-bar" role="progressbar" aria-valuenow="{{ health.db_usage_pct }}" aria-valuemin="0" aria-valuemax="100">
+        <div class="storage-bar-fill" style="width: {{ health.db_usage_pct }}%"></div>
+      </div>
+    {% endif %}
+  </div>
+
+  <div class="admin-metrics-grid">
+    <div class="stat-box">
+      <span class="stat-label">Today's AI Calls ({{ health.today_date }})</span>
+      <strong class="stat-big">{{ health.total_ai_calls }} / {{ health.effective_daily_budget }}</strong>
+      <span class="muted small-meta">{{ health.coaching_calls }} coach · {{ health.generation_calls }} gen</span>
+    </div>
+    <div class="stat-box">
+      <span class="stat-label">Total Accounts</span>
+      <strong class="stat-big">{{ health.total_users }}</strong>
+      <span class="muted small-meta">
+        {{ health.superadmin_count }} super · {{ health.admin_count }} admin · {{ health.approved_trainees }} club · {{ health.unapproved_trainees }} public
+      </span>
+    </div>
+    <div class="stat-box">
+      <span class="stat-label">Source Problems / Puzzles</span>
+      <strong class="stat-big">{{ health.source_problems }} / {{ health.puzzles }}</strong>
+    </div>
+    <div class="stat-box">
+      <span class="stat-label">Packs / Synced History Rows</span>
+      <strong class="stat-big">{{ health.packs }} / {{ health.progress_rows }}</strong>
+    </div>
+  </div>
+</section>
+{% endblock %}

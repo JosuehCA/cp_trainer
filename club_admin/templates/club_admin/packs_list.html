@@ -1,0 +1,51 @@
+{% extends "club_admin/base_admin.html" %}
+
+{% block title %}Club Packs — Club Admin{% endblock %}
+
+{% block admin_content %}
+<section class="card">
+  <div class="admin-header-row">
+    <div>
+      <h1>Club Mini-Packs</h1>
+      <p class="muted">Immutable 2–8 puzzle sets ready to share in club chat.</p>
+    </div>
+    <a href="{% url 'club_admin:pack_builder' %}" class="btn-primary btn-sm">+ New Pack</a>
+  </div>
+
+  {% if page_obj.object_list %}
+    <ul class="admin-list">
+      {% for p in page_obj %}
+        <li class="admin-list-item">
+          <div>
+            <strong>{{ p.title }}</strong>
+            <div class="muted small-meta">
+              <code>/pack/{{ p.code }}</code> · {{ p.puzzle_count }} puzzles
+              {% if p.blind_mode %} · <span class="badge badge-blind">Blind</span>{% endif %}
+              · created {{ p.created_at|date:"Y-m-d" }}
+              by {% if p.created_by %}@{{ p.created_by.username }}{% else %}Legacy{% endif %}
+            </div>
+          </div>
+          <div class="action-row">
+            <button type="button" class="btn-secondary btn-sm" data-share-path="/pack/{{ p.code }}">Copy Link</button>
+            <a href="/pack/{{ p.code }}" class="btn-ghost btn-sm">Open</a>
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+
+    {% if page_obj.has_other_pages %}
+      <nav class="pagination-row" aria-label="Pack list pages">
+        {% if page_obj.has_previous %}
+          <a href="?page={{ page_obj.previous_page_number }}" class="btn-ghost btn-sm">← Prev</a>
+        {% endif %}
+        <span class="muted">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+        {% if page_obj.has_next %}
+          <a href="?page={{ page_obj.next_page_number }}" class="btn-ghost btn-sm">Next →</a>
+        {% endif %}
+      </nav>
+    {% endif %}
+  {% else %}
+    <p class="muted">No packs created yet. Build your first pack to share with the club.</p>
+  {% endif %}
+</section>
+{% endblock %}

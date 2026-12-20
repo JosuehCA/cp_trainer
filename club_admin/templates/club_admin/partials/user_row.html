@@ -1,0 +1,131 @@
+<article class="card user-card {% if not u.is_active %}is-inactive-card{% endif %}" id="user-row-{{ u.pk }}">
+  <div class="user-card-top">
+    <div>
+      <strong>@{{ u.username }}</strong>
+      {% if u.first_name %}<span class="muted">({{ u.first_name }})</span>{% endif %}
+      <div class="muted small-meta">
+        Elo {{ u.elo_rating }} · {{ u.total_solved }} solved
+        {% if u.email %} · {{ u.email }}{% endif %}
+      </div>
+    </div>
+    <div class="badge-group">
+      {% if u.is_superuser %}
+        <span class="badge badge-superadmin">Superadmin</span>
+      {% elif u.is_staff %}
+        <span class="badge badge-admin">Club Admin</span>
+      {% else %}
+        <span class="badge badge-muted">Trainee</span>
+      {% endif %}
+
+      {% if not u.is_club_admin %}
+        {% if u.is_approved_by_club %}
+          <span class="badge badge-approved">Approved Club</span>
+        {% else %}
+          <span class="badge badge-public">Public</span>
+        {% endif %}
+      {% endif %}
+
+      {% if not u.is_active %}
+        <span class="badge badge-inactive">Inactive</span>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if row_notice %}
+    <p class="row-notice" role="status">{{ row_notice }}</p>
+  {% endif %}
+
+  {% if not u.is_superuser and u.pk != request.user.pk %}
+    {% if not u.is_staff or request.user.is_superuser %}
+      <div class="user-card-actions">
+        {% if not u.is_club_admin %}
+          <form
+            method="post"
+            action="{% url 'club_admin:user_toggle_approval' u.pk %}"
+            hx-post="{% url 'club_admin:user_toggle_approval' u.pk %}"
+            hx-target="#user-row-{{ u.pk }}"
+            hx-swap="outerHTML"
+          >
+            {% csrf_token %}
+            <input type="hidden" name="value" value="{% if u.is_approved_by_club %}0{% else %}1{% endif %}">
+            <button type="submit" class="btn-secondary btn-sm">
+              {% if u.is_approved_by_club %}Revoke Club Approval{% else %}Approve for Club{% endif %}
+            </button>
+          </form>
+        {% endif %}
+
+        <form
+          method="post"
+          action="{% url 'club_admin:user_toggle_active' u.pk %}"
+          hx-post="{% url 'club_admin:user_toggle_active' u.pk %}"
+          hx-target="#user-row-{{ u.pk }}"
+          hx-swap="outerHTML"
+        >
+          {% csrf_token %}
+          <input type="hidden" name="value" value="{% if u.is_active %}0{% else %}1{% endif %}">
+          <button type="submit" class="btn-ghost btn-sm">
+            {% if u.is_active %}Deactivate{% else %}Reactivate{% endif %}
+          </button>
+        </form>
+
+        {% if request.user.is_superuser %}
+          <form
+            method="post"
+            action="{% url 'club_admin:user_toggle_role' u.pk %}"
+            hx-post="{% url 'club_admin:user_toggle_role' u.pk %}"
+            hx-target="#user-row-{{ u.pk }}"
+            hx-swap="outerHTML"
+          >
+            {% csrf_token %}
+            <input type="hidden" name="value" value="{% if u.is_staff %}0{% else %}1{% endif %}">
+            <button type="submit" class="btn-secondary btn-sm">
+              {% if u.is_staff %}Demote to Trainee{% else %}Promote to Admin{% endif %}
+            </button>
+          </form>
+        {% endif %}
+      </div>
+
+      <div class="user-card-disclosures">
+        <details class="inline-action-details">
+          <summary>Reset password</summary>
+          <form
+            method="post"
+            action="{% url 'club_admin:user_reset_password' u.pk %}"
+            hx-post="{% url 'club_admin:user_reset_password' u.pk %}"
+            hx-target="#user-row-{{ u.pk }}"
+            hx-swap="outerHTML"
+            class="inline-mini-form"
+          >
+            {% csrf_token %}
+            <input
+              type="password"
+              name="new_password"
+              autocomplete="new-password"
+              placeholder="New password (8+ chars)"
+              required
+            >
+            <button type="submit" class="btn-secondary btn-sm">Set Password</button>
+          </form>
+        </details>
+
+        {% if request.user.is_superuser %}
+          <details class="inline-action-details danger-details">
+            <summary>Delete account</summary>
+            <form
+              method="post"
+              action="{% url 'club_admin:user_delete' u.pk %}"
+              hx-post="{% url 'club_admin:user_delete' u.pk %}"
+              hx-target="#user-row-{{ u.pk }}"
+              hx-swap="outerHTML"
+              class="inline-mini-form"
+            >
+              {% csrf_token %}
+              <span class="muted small-meta">Permanently deletes @{{ u.username }} and their history.</span>
+              <button type="submit" class="btn-danger btn-sm">Confirm Permanent Delete</button>
+            </form>
+          </details>
+        {% endif %}
+      </div>
+    {% endif %}
+  {% endif %}
+</article>

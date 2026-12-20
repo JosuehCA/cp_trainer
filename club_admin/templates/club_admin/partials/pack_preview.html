@@ -1,0 +1,75 @@
+{% if published_pack %}
+<section class="card published-pack-card">
+  <h2>Pack Ready to Share!</h2>
+  <p>
+    <strong>{{ published_pack.title }}</strong> ({{ puzzle_count }} puzzles) is now saved and immutable.
+  </p>
+  <div class="share-url-row">
+    <code id="published-pack-url">{{ share_path }}</code>
+    <button type="button" class="btn-primary btn-sm" data-share-path="{{ share_path }}">
+      Copy / Share Link
+    </button>
+  </div>
+  <div class="action-row">
+    <a class="btn-secondary" href="{{ share_path }}">Open Pack Runner</a>
+    <a class="btn-ghost" href="{% url 'club_admin:pack_builder' %}">Build Another Pack</a>
+    <a class="btn-ghost" href="{% url 'club_admin:packs_list' %}">All Club Packs</a>
+  </div>
+</section>
+{% else %}
+<section class="card pack-preview-card">
+  <h2>Preview: {{ title }}</h2>
+  <p class="muted">Swap any puzzle you don't like, then publish to lock the shareable club link.</p>
+  {% if swap_error %}
+  <div class="alert-banner alert-warn" role="alert">
+    <strong>Swap failed:</strong> {{ swap_error }}
+  </div>
+  {% endif %}
+
+  <ol class="preview-list">
+    {% for p in puzzles %}
+    <li class="preview-item">
+      <div class="preview-item-top">
+        <strong>#{{ forloop.counter }} ({{ p.platform_label }}): {{ p.title }}</strong>
+        <form
+          hx-post="{% url 'club_admin:api_pack_swap' %}"
+          hx-target="#pack-preview-area"
+          hx-swap="innerHTML"
+        >
+          <input type="hidden" name="title" value="{{ title }}">
+          <input type="hidden" name="slot_index" value="{{ forloop.counter0 }}">
+          <input type="hidden" name="mode" value="practice">
+          <input type="hidden" name="platform" value="{{ filter_platform }}">
+          <input type="hidden" name="band" value="{{ filter_band }}">
+          {% for topic in filter_topics %}
+            <input type="hidden" name="topics" value="{{ topic }}">
+          {% endfor %}
+          <input type="hidden" name="min_rating" value="{{ filter_min }}">
+          <input type="hidden" name="max_rating" value="{{ filter_max }}">
+          <input type="hidden" name="blind_mode" value="{% if blind_mode %}1{% else %}0{% endif %}">
+          {% for all_p in puzzles %}
+            <input type="hidden" name="puzzle_ids" value="{{ all_p.id }}">
+          {% endfor %}
+          <button type="submit" class="btn-secondary btn-sm swap-slot-btn">Swap</button>
+        </form>
+      </div>
+      <p class="preview-brief">{{ p.brief }}</p>
+    </li>
+    {% endfor %}
+  </ol>
+
+  <form
+    id="pack-publish-form"
+    hx-post="{% url 'club_admin:api_pack_publish' %}"
+    hx-target="#pack-preview-area"
+    hx-swap="innerHTML"
+  >
+    <input type="hidden" name="title" value="{{ title }}">
+    <input type="hidden" name="blind_mode" value="{% if blind_mode %}1{% else %}0{% endif %}">
+    {% for p in puzzles %}
+      <input type="hidden" name="puzzle_ids" value="{{ p.id }}">
+    {% endfor %}
+    <button type="submit" class="btn-primary btn-full">Publish Immutable Club Link</button>
+  </form>
+</section>
+{% endif %}

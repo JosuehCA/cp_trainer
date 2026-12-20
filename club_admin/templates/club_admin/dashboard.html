@@ -1,0 +1,76 @@
+{% extends "club_admin/base_admin.html" %}
+
+{% block title %}Club Admin — CP Trainer{% endblock %}
+
+{% block admin_content %}
+<section class="card">
+  <div class="admin-header-row">
+    <div>
+      <h1>Club Admin Workspace</h1>
+      <p class="muted">
+        Signed in as <strong>@{{ request.user.username }}</strong>
+        ({{ request.user.role_label }})
+      </p>
+    </div>
+    <span class="badge {% if health.site_control.ai_access_mode == 'open' %}badge-approved{% elif health.site_control.ai_access_mode == 'club_only' %}badge-admin{% else %}badge-inactive{% endif %}">
+      AI: {{ health.site_control.get_ai_access_mode_display }}
+    </span>
+  </div>
+
+  <div class="admin-metrics-grid">
+    <div class="stat-box">
+      <span class="stat-label">Approved Trainees</span>
+      <strong class="stat-big">{{ health.approved_trainees }}</strong>
+    </div>
+    <div class="stat-box">
+      <span class="stat-label">Public Accounts</span>
+      <strong class="stat-big">{{ health.unapproved_trainees }}</strong>
+    </div>
+    <div class="stat-box">
+      <span class="stat-label">Club Packs</span>
+      <strong class="stat-big">{{ health.packs }}</strong>
+    </div>
+    <div class="stat-box">
+      <span class="stat-label">Today's AI Calls</span>
+      <strong class="stat-big">{{ health.total_ai_calls }} / {{ health.effective_daily_budget }}</strong>
+    </div>
+  </div>
+
+  <div class="action-row">
+    <a href="{% url 'club_admin:pack_builder' %}" class="btn-primary">Create Club Pack</a>
+    <a href="{% url 'club_admin:users_list' %}" class="btn-secondary">Manage Users</a>
+    {% if request.user.is_superuser %}
+      <a href="{% url 'club_admin:system_control' %}" class="btn-ghost">System Controls &amp; DB Health</a>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="admin-header-row">
+    <h2>Recent Club Packs</h2>
+    <a href="{% url 'club_admin:packs_list' %}" class="btn-ghost btn-sm">View all</a>
+  </div>
+  {% if recent_packs %}
+    <ul class="admin-list">
+      {% for p in recent_packs %}
+        <li class="admin-list-item">
+          <div>
+            <strong>{{ p.title }}</strong>
+            <div class="muted small-meta">
+              <code>/pack/{{ p.code }}</code> · {{ p.puzzle_count }} puzzles
+              {% if p.blind_mode %} · Blind{% endif %}
+              · by {% if p.created_by %}@{{ p.created_by.username }}{% else %}Legacy{% endif %}
+            </div>
+          </div>
+          <div class="action-row">
+            <button type="button" class="btn-secondary btn-sm" data-share-path="/pack/{{ p.code }}">Copy Link</button>
+            <a href="/pack/{{ p.code }}" class="btn-ghost btn-sm">Open</a>
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted">No club packs published yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,31 @@
+{% extends "trainer/base.html" %}
+
+{% block content %}
+<nav class="card admin-subnav" aria-label="Club Admin navigation">
+  <div class="admin-subnav-links">
+    <a
+      href="{% url 'club_admin:dashboard' %}"
+      class="admin-tab {% if active_admin_tab == 'overview' %}is-active{% endif %}"
+    >Overview</a>
+    <a
+      href="{% url 'club_admin:packs_list' %}"
+      class="admin-tab {% if active_admin_tab == 'packs' %}is-active{% endif %}"
+    >Club Packs</a>
+    <a
+      href="{% url 'club_admin:users_list' %}"
+      class="admin-tab {% if active_admin_tab == 'users' %}is-active{% endif %}"
+    >Users</a>
+    {% if request.user.is_superuser %}
+    <a
+      href="{% url 'club_admin:system_control' %}"
+      class="admin-tab {% if active_admin_tab == 'system' %}is-active{% endif %}"
+    >System</a>
+    {% endif %}
+  </div>
+  <a href="/" class="btn-ghost btn-sm">← Trainer</a>
+</nav>
+
+<div id="club-alerts" aria-live="polite"></div>
+
+{% block admin_content %}{% endblock %}
+{% endblock %}

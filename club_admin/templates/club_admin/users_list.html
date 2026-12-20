@@ -1,0 +1,93 @@
+{% extends "club_admin/base_admin.html" %}
+
+{% block title %}User Management — Club Admin{% endblock %}
+
+{% block admin_content %}
+<section class="card">
+  <h1>User Accounts</h1>
+  <p class="muted">
+    Approve club members, create accounts, and manage access.
+    {% if not request.user.is_superuser %}
+      Club Leads can manage Trainee accounts; Admin roles and permanent deletes are Superadmin-only.
+    {% endif %}
+  </p>
+
+  <details class="admin-disclosure">
+    <summary class="btn-primary btn-sm">+ Create User Account</summary>
+    <form method="post" action="{% url 'club_admin:user_create' %}" class="admin-inline-form">
+      {% csrf_token %}
+      <div class="filter-row">
+        <label class="field" for="{{ create_form.username.id_for_label }}">
+          <span class="field-label">Username</span>
+          {{ create_form.username }}
+        </label>
+        <label class="field" for="{{ create_form.first_name.id_for_label }}">
+          <span class="field-label">{{ create_form.first_name.label }}</span>
+          {{ create_form.first_name }}
+        </label>
+      </div>
+      <div class="filter-row">
+        <label class="field" for="{{ create_form.email.id_for_label }}">
+          <span class="field-label">{{ create_form.email.label }}</span>
+          {{ create_form.email }}
+        </label>
+        <label class="field" for="{{ create_form.password.id_for_label }}">
+          <span class="field-label">{{ create_form.password.label }}</span>
+          {{ create_form.password }}
+        </label>
+      </div>
+      <label class="checkbox-field" for="{{ create_form.is_approved_by_club.id_for_label }}">
+        {{ create_form.is_approved_by_club }}
+        <span>Approved club member</span>
+      </label>
+      {% if request.user.is_superuser %}
+      <label class="checkbox-field" for="{{ create_form.make_admin.id_for_label }}">
+        {{ create_form.make_admin }}
+        <span>Grant Club Admin (Lead) role (Superadmin only)</span>
+      </label>
+      {% endif %}
+      <button type="submit" class="btn-primary">Create Account</button>
+    </form>
+  </details>
+
+  <form method="get" action="{% url 'club_admin:users_list' %}" class="search-row">
+    <input type="hidden" name="filter" value="{{ active_filter }}">
+    <input
+      type="search"
+      name="q"
+      value="{{ search_query }}"
+      placeholder="Search username, name, or email…"
+      aria-label="Search users"
+    >
+    <button type="submit" class="btn-secondary btn-sm">Search</button>
+  </form>
+
+  <div class="filter-pills" role="navigation" aria-label="Filter users">
+    <a href="?filter=all{% if search_query %}&q={{ search_query|urlencode }}{% endif %}" class="filter-pill {% if active_filter == 'all' %}is-active{% endif %}">All</a>
+    <a href="?filter=approved{% if search_query %}&q={{ search_query|urlencode }}{% endif %}" class="filter-pill {% if active_filter == 'approved' %}is-active{% endif %}">Approved Club</a>
+    <a href="?filter=public{% if search_query %}&q={{ search_query|urlencode }}{% endif %}" class="filter-pill {% if active_filter == 'public' %}is-active{% endif %}">Public / Unapproved</a>
+    <a href="?filter=admins{% if search_query %}&q={{ search_query|urlencode }}{% endif %}" class="filter-pill {% if active_filter == 'admins' %}is-active{% endif %}">Admins</a>
+    <a href="?filter=inactive{% if search_query %}&q={{ search_query|urlencode }}{% endif %}" class="filter-pill {% if active_filter == 'inactive' %}is-active{% endif %}">Inactive</a>
+  </div>
+</section>
+
+<section class="user-cards-stack" aria-label="User list">
+  {% for u in page_obj %}
+    {% include "club_admin/partials/user_row.html" %}
+  {% empty %}
+    <div class="card"><p class="muted">No matching accounts found.</p></div>
+  {% endfor %}
+</section>
+
+{% if page_obj.has_other_pages %}
+  <nav class="card pagination-row" aria-label="User list pages">
+    {% if page_obj.has_previous %}
+      <a href="?filter={{ active_filter }}&q={{ search_query|urlencode }}&page={{ page_obj.previous_page_number }}" class="btn-ghost btn-sm">← Prev</a>
+    {% endif %}
+    <span class="muted">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+    {% if page_obj.has_next %}
+      <a href="?filter={{ active_filter }}&q={{ search_query|urlencode }}&page={{ page_obj.next_page_number }}" class="btn-ghost btn-sm">Next →</a>
+    {% endif %}
+  </nav>
+{% endif %}
+{% endblock %}
