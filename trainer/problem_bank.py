@@ -14,8 +14,10 @@ from trainer.config import (
     CURRENT_PROMPT_VERSION,
     DEFAULT_RATING,
     DIFFICULTY_BANDS,
-    RATED_WINDOW_FALLBACK,
-    RATED_WINDOW_PRIMARY,
+    RATED_WINDOW_FALLBACK_ABOVE,
+    RATED_WINDOW_FALLBACK_BELOW,
+    RATED_WINDOW_PRIMARY_ABOVE,
+    RATED_WINDOW_PRIMARY_BELOW,
 )
 from trainer.models import Puzzle, SourceProblem
 
@@ -267,8 +269,8 @@ def draw_random_source_problem(
         base_qs = _apply_platform_filter(_base_eligible_queryset(prompt_version), filters.platform)
         rating = filters.player_rating if filters.player_rating is not None else DEFAULT_RATING
         windows = (
-            (max(800, rating - RATED_WINDOW_PRIMARY), rating + RATED_WINDOW_PRIMARY),
-            (max(800, rating - RATED_WINDOW_FALLBACK), rating + RATED_WINDOW_FALLBACK),
+            (max(800, rating - RATED_WINDOW_PRIMARY_BELOW), rating + RATED_WINDOW_PRIMARY_ABOVE),
+            (max(800, rating - RATED_WINDOW_FALLBACK_BELOW), rating + RATED_WINDOW_FALLBACK_ABOVE),
             None,
         )
         saw_any_match = False

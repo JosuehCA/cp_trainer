@@ -310,14 +310,14 @@ def test_draw_random_source_problem_rated_mode_targets_window_and_widens(db, mak
     far = make_source_problem(external_id="cf:far", raw_difficulty=1800, normalized_difficulty=1800, topics=["trees"])
 
     rng = random.Random(7)
-    # Within ±150 of 850 -> picks `near` (900)
+    # Within primary [-50, +150] of 850 ([800, 1000]) -> picks `near` (900)
     picked1 = draw_random_source_problem(
         ProblemFilter(platform="both", band="rated", player_rating=850, topic="dp"),
         rng=rng,
     )
     assert picked1.id == near.id
 
-    # Once `near` is seen, widens to ±300 -> picks `mid` (1100)
+    # Once `near` is seen, widens to fallback [-100, +300] ([800, 1150]) -> picks `mid` (1100)
     picked2 = draw_random_source_problem(
         ProblemFilter(
             platform="both",
@@ -331,15 +331,56 @@ def test_draw_random_source_problem_rated_mode_targets_window_and_widens(db, mak
 
     # Once `near` and `mid` are seen, widens to full pool -> picks `far` (1800)
     picked3 = draw_random_source_problem(
-        ProblemFilter(
-            platform="both",
-            band="rated",
-            player_rating=850,
-            exclude_source_ids={near.id, mid.id},
-        ),
+        ProblemFilter(platform="both", band="rated", player_rating=850, exclude_source_ids={near.id, mid.id}),
         rng=rng,
     )
     assert picked3.id == far.id
+
+
+def test_draw_random_source_problem_rated_mode_uses_asymmetric_stretch_window(
+    db, make_source_problem
+):
+    too_easy = make_source_problem(
+        external_id="cf:1100_easy", raw_difficulty=1100, normalized_difficulty=1100
+    )
+    stretch = make_source_problem(
+        external_id="cf:1300_stretch", raw_difficulty=1300, normalized_difficulty=1300
+    )
+    far = make_source_problem(
+        external_id="cf:1800_far", raw_difficulty=1800, normalized_difficulty=1800
+    )
+
+    # At Elo 1200, primary window is [1150, 1350]: skips 1100 (-100) and picks 1300 (+100)
+    for seed in range(10):
+        picked = draw_random_source_problem(
+            ProblemFilter(platform="both", band="rated", player_rating=1200),
+            rng=random.Random(seed),
+        )
+        assert picked.id == stretch.id
+
+    # Once primary [1150, 1350] is exhausted, fallback [1100, 1500] picks 1100 before far (1800)
+    picked_fallback = draw_random_source_problem(
+        ProblemFilter(
+            platform="both",
+            band="rated",
+            player_rating=1200,
+            exclude_source_ids={stretch.id},
+        ),
+        rng=random.Random(1),
+    )
+    assert picked_fallback.id == too_easy.id
+
+    # Once fallback is also exhausted, draws from full pool -> far (1800)
+    picked_full = draw_random_source_problem(
+        ProblemFilter(
+            platform="both",
+            band="rated",
+            player_rating=1200,
+            exclude_source_ids={stretch.id, too_easy.id},
+        ),
+        rng=random.Random(1),
+    )
+    assert picked_full.id == far.id
 
 
 def test_seed_starter_problems_is_idempotent_and_covers_both_platforms_and_bands(db):
