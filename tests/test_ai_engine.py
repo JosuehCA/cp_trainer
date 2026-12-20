@@ -152,7 +152,7 @@ class _RateLimitException(Exception):
     status_code = 429
 
 
-def test_openai_provider_uses_responses_parse_gpt_5_6_terra_store_false_reasoning_and_no_sampling_params():
+def test_openai_provider_uses_responses_parse_gpt_5_6_terra_reasoning_and_no_sampling_params():
     reply_obj = CoachReplySchema(
         verification_trace="VALID in O(N).",
         status="solved",
@@ -182,17 +182,16 @@ def test_openai_provider_uses_responses_parse_gpt_5_6_terra_store_false_reasonin
     assert coach_call["model"] == "gpt-5.6-terra"
     assert coach_call["instructions"] == "coach sys"
     assert coach_call["input"] == "coach prompt"
-    assert coach_call["store"] is False
     assert coach_call["text_format"] is CoachReplySchema
     assert coach_call["reasoning"] == {"effort": "medium"}
     assert coach_call["timeout"] == 25.0
 
     assert hints_call["model"] == "gpt-5.6-terra"
-    assert hints_call["store"] is False
     assert hints_call["text_format"] is HintsSchema
     assert hints_call["reasoning"] == {"effort": "low"}
 
     for call in client.calls:
+        assert "store" not in call
         assert "temperature" not in call
         assert "top_p" not in call
         assert "top_logprobs" not in call

@@ -164,8 +164,6 @@ class OpenAIProvider:
 
                 try:
                     response = client.responses.parse(**kwargs)
-                    billing = response.model_dump().get("billing")
-                    print(billing)
                 except (ValidationError, json.JSONDecodeError, ValueError) as exc:
                     last_error = exc
                     if schema_attempt == 0:
