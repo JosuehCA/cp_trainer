@@ -19,13 +19,22 @@
         <span class="badge badge-muted">Unrated</span>
       {% endif %}
     </div>
-    <span class="turn-badge" id="turn-badge">Turn {{ attempt_number|default:1 }} of {{ max_attempts }}</span>
+    <span class="turn-badge" id="turn-badge">
+      {% if restored %}Finished{% else %}Turn {{ attempt_number|default:1 }} of {{ max_attempts }}{% endif %}
+    </span>
   </header>
 
-  <div id="restored-history-banner" class="restored-banner" hidden>
-    <span>Restored your saved progress on this device.</span>
-    <button type="button" class="btn-ghost btn-sm" id="replay-fresh-btn">Replay fresh</button>
-  </div>
+  {% if restored %}
+    <div id="restored-history-banner" class="restored-banner">
+      <span>Restored your synced progress.</span>
+      <a href="{{ replay_fresh_url }}" class="btn-ghost btn-sm" id="replay-fresh-btn">Replay fresh</a>
+    </div>
+  {% else %}
+    <div id="restored-history-banner" class="restored-banner" hidden>
+      <span>Restored your saved progress on this device.</span>
+      <button type="button" class="btn-ghost btn-sm" id="replay-fresh-btn">Replay fresh</button>
+    </div>
+  {% endif %}
 
   <section class="puzzle-statement">
     <div class="statement-header">
@@ -97,11 +106,21 @@
   </section>
   {% endif %}
 
-  <section id="hints-area" class="hints-area" aria-live="polite"></section>
+  <section id="hints-area" class="hints-area" aria-live="polite">
+    {% if restored and restored.hints %}
+      {% for hint_text in restored.hints %}
+        <div class="hint-card" data-hint-index="{{ forloop.counter }}">
+          <span class="hint-label">Hint {{ forloop.counter }} of 2</span>
+          <p>{{ hint_text }}</p>
+        </div>
+      {% endfor %}
+    {% endif %}
+  </section>
 
   <section id="coaching-thread" class="coaching-thread" aria-live="polite"></section>
 
   <div id="composer-block">
+    {% if not restored %}
     <form
       id="attempt-form"
       hx-post="/api/puzzles/{{ puzzle.id }}/attempt"
@@ -160,7 +179,12 @@
         Working…
       </div>
     </form>
+    {% endif %}
   </div>
 
-  <div id="resolution-slot" aria-live="polite"></div>
+  <div id="resolution-slot" aria-live="polite">
+    {% if restored %}
+      {% include "trainer/partials/resolution_card.html" with puzzle_id=puzzle.id resolution=restored.resolution outcome_kind=restored.outcome_kind outcome_label=restored.outcome_label attempt_number=restored.attempt_number is_rated=restored.is_rated %}
+    {% endif %}
+  </div>
 </article>

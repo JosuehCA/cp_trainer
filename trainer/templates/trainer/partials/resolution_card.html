@@ -8,11 +8,32 @@
   data-norm-difficulty="{{ resolution.normalized_difficulty }}"
   data-platform-label="{{ resolution.platform_label }}"
   data-original-url="{{ resolution.original_url }}"
+  {% if sync_result or restored %}data-server-synced="1"{% endif %}
 >
   <header class="resolution-header">
     <div>
       <strong class="outcome-title">{{ outcome_label }}</strong>
-      <span class="rating-delta-badge" id="rating-delta-badge"></span>
+      {% if sync_result %}
+        {% if sync_result.already_recorded %}
+          <span class="rating-delta-badge" id="rating-delta-badge">Already recorded</span>
+        {% elif is_rated %}
+          <span class="rating-delta-badge {% if sync_result.elo_delta >= 0 %}delta-pos{% else %}delta-neg{% endif %}" id="rating-delta-badge">
+            {% if sync_result.elo_delta >= 0 %}+{{ sync_result.elo_delta }} Elo{% else %}{{ sync_result.elo_delta }} Elo{% endif %}
+          </span>
+        {% else %}
+          <span class="rating-delta-badge" id="rating-delta-badge">Unrated</span>
+        {% endif %}
+      {% elif restored %}
+        {% if restored.is_rated %}
+          <span class="rating-delta-badge {% if restored.elo_delta >= 0 %}delta-pos{% else %}delta-neg{% endif %}" id="rating-delta-badge">
+            {% if restored.elo_delta >= 0 %}+{{ restored.elo_delta }} Elo{% else %}{{ restored.elo_delta }} Elo{% endif %}
+          </span>
+        {% else %}
+          <span class="rating-delta-badge" id="rating-delta-badge">Unrated</span>
+        {% endif %}
+      {% else %}
+        <span class="rating-delta-badge" id="rating-delta-badge"></span>
+      {% endif %}
     </div>
     <span class="badge badge-platform">{{ resolution.platform_label }}</span>
   </header>
@@ -31,7 +52,16 @@
   </div>
 
   <div class="action-row resolution-actions">
-    <button type="button" class="btn-primary" id="next-puzzle-btn">Next Puzzle</button>
+    {% if in_pack %}
+      <button
+        type="button"
+        class="btn-primary"
+        id="next-puzzle-btn"
+        {% if pack_next_url %}data-pack-next-url="{{ pack_next_url }}"{% else %}data-pack-show-summary="1"{% endif %}
+      >{{ pack_next_label }}</button>
+    {% else %}
+      <button type="button" class="btn-primary" id="next-puzzle-btn">Next Puzzle</button>
+    {% endif %}
     <button type="button" class="btn-secondary" data-share-path="/p/{{ puzzle_id }}">Share Puzzle</button>
     <a class="btn-ghost" href="{{ resolution.original_url }}" target="_blank" rel="noopener noreferrer">
       Original Problem ↗

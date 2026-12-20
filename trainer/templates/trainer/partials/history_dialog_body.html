@@ -1,0 +1,75 @@
+<div class="stats-grid">
+  <div class="stat-box">
+    <span class="stat-label">Synced Rated Elo</span>
+    <strong class="stat-big" id="dlg-rating-val">{{ elo_rating }}</strong>
+  </div>
+  <div class="stat-box">
+    <span class="stat-label">Synced Solved</span>
+    <strong class="stat-big" id="dlg-solved-val">{{ total_solved }}</strong>
+  </div>
+</div>
+
+<div class="dialog-controls">
+  <button
+    type="button"
+    class="btn-secondary btn-sm"
+    hx-post="/api/me/reset-rating"
+    hx-target="#history-dialog-body"
+    hx-swap="innerHTML"
+  >
+    Reset Rating to {{ default_rating }}
+  </button>
+  <button
+    type="button"
+    class="btn-secondary btn-sm"
+    hx-post="/api/me/clear-seen"
+    hx-target="#history-dialog-body"
+    hx-swap="innerHTML"
+  >
+    Clear Seen List ({{ seen_count }})
+  </button>
+  <a href="{% url 'accounts:settings' %}" class="btn-ghost btn-sm">Account Settings</a>
+</div>
+
+<section
+  class="local-import-box"
+  data-local-import-container="1"
+  data-username="{{ request.user.username }}"
+  hidden
+>
+  <h2 class="section-subhead">Unsynced Browser Progress Found</h2>
+  <p class="muted small-meta" data-import-summary="1"></p>
+  <p class="import-warning">
+    This progress is stored locally in this browser and is not guaranteed to belong to <strong>@{{ request.user.username }}</strong>. Only import it if it's yours.
+  </p>
+  <div class="action-row">
+    <button type="button" class="btn-primary btn-sm" data-import-local-btn="1">
+      Import Into @{{ request.user.username }}
+    </button>
+    <button type="button" class="btn-ghost btn-sm" data-discard-local-btn="1">
+      Discard Browser Data
+    </button>
+  </div>
+  <p class="muted small-meta" data-import-status="1" aria-live="polite"></p>
+</section>
+
+<h2 class="section-subhead">Recent Synced Puzzles</h2>
+<ul class="history-list" id="history-list">
+  {% for item in history_items %}
+    <li class="history-item">
+      <a href="/p/{{ item.puzzle_id }}">{{ item.platform_label }} · {{ item.puzzle_id }}</a>
+      <span class="muted">
+        {{ item.status_text }}
+        {% if item.is_rated %}
+          ({% if item.elo_delta >= 0 %}+{{ item.elo_delta }}{% else %}{{ item.elo_delta }}{% endif %})
+        {% endif %}
+      </span>
+    </li>
+  {% empty %}
+    <li class="muted">No synced puzzles completed yet.</li>
+  {% endfor %}
+</ul>
+
+{% if include_nav_oob %}
+  <strong id="nav-rating-val" hx-swap-oob="outerHTML">{{ elo_rating }}</strong>
+{% endif %}

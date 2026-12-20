@@ -7,22 +7,32 @@ from typing import Any
 from django.conf import settings
 from django.db import connection
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
+from accounts.decorators import api_login_required
 from trainer.ai.provider import AIGenerationError, AIRateLimitError, get_default_provider
 from trainer.config import (
     ALLOWED_TOPICS,
-    DEFAULT_PACK_SIZE,
     DEFAULT_RATING,
     DIFFICULTY_BANDS,
     ELO_K_FACTOR,
     MAX_ATTEMPTS,
-    MAX_PACK_SIZE,
-    MIN_PACK_SIZE,
 )
 from trainer.models import PuzzleReport
-from trainer.problem_bank import NoEligibleProblemError, ProblemFilter
+from trainer.problem_bank import NoEligibleProblemError
+from trainer.progress_services import (
+    clear_user_seen_sources,
+    get_user_pack_progress,
+    get_user_puzzle_restore_data,
+    get_user_recent_history,
+    import_local_progress,
+    record_user_puzzle_resolution,
+    record_user_seen_source,
+    refund_reported_puzzle_elo,
+    reset_user_rating,
+)
+from trainer.request_parsing import parse_bool, parse_filter_from_post, parse_int
 from trainer.services import (
     DailyBudgetExceededError,
     PackNotFoundError,
@@ -33,25 +43,18 @@ from trainer.services import (
     get_public_puzzle,
     has_cached_hint,
     has_cached_takeaway,
-    preview_pack,
-    publish_pack,
     report_puzzle,
     reveal_puzzle,
     submit_attempt,
-    swap_pack_slot,
 )
 from trainer.throttling import (
     CLIENT_COOKIE_NAME,
     check_ai_request_allowed,
     get_client_ip,
     get_or_create_client_token,
-    verify_pack_passphrase,
 )
 
 STATIC_TRAINER_DIR = Path(__file__).resolve().parent / "static" / "trainer"
-
-_VALID_PLATFORMS = {"both", "codeforces", "atcoder"}
-_VALID_BANDS = {"rated", "all", "warmup", "club_core", "contest_solid", "hard", "custom"}
 
 
 def _attach_client_cookie(response: HttpResponse, token: str, created: bool) -> HttpResponse:
@@ -67,112 +70,27 @@ def _attach_client_cookie(response: HttpResponse, token: str, created: bool) -> 
     return response
 
 
-def _parse_int(raw: Any, default: int | None = None) -> int | None:
-    if raw is None:
-        return default
-    text = str(raw).strip()
-    if not text:
-        return default
-    try:
-        return int(text)
-    except ValueError:
-        return default
+def _throttle_status(reason: str) -> int:
+    if reason == "safe_mode":
+        return 503
+    if reason == "club_only_cutoff":
+        return 403
+    return 429
 
 
-def _parse_bool(raw: Any) -> bool:
-    return str(raw or "").strip().lower() in {"1", "true", "on", "yes"}
-
-
-def _parse_exclude_ids(raw: Any) -> set[int]:
-    if not raw:
-        return set()
-    if isinstance(raw, list):
-        items = raw
-    else:
-        text = str(raw).strip()
-        if text.startswith("["):
-            try:
-                loaded = json.loads(text)
-                items = loaded if isinstance(loaded, list) else []
-            except json.JSONDecodeError:
-                items = []
-        else:
-            items = text.split(",")
-    result: set[int] = set()
-    for item in items:
-        parsed = _parse_int(item)
-        if parsed is not None:
-            result.add(parsed)
-    return result
-
-
-def _parse_topics_from_post(request: HttpRequest) -> tuple[str, ...]:
-    raw_items = [*request.POST.getlist("topics"), *request.POST.getlist("topic")]
-    seen: set[str] = set()
-    out: list[str] = []
-    for item in raw_items:
-        normalized = " ".join(str(item).strip().lower().split())
-        if not normalized or normalized == "random" or normalized in seen:
-            continue
-        seen.add(normalized)
-        out.append(normalized)
-    return tuple(out)
-
-
-def _parse_filter_from_post(
-    request: HttpRequest, *, force_practice: bool = False
-) -> tuple[ProblemFilter, bool]:
-    mode = "practice" if force_practice else (request.POST.get("mode") or "rated").strip().lower()
-    platform = (request.POST.get("platform") or "both").strip().lower()
-    if platform not in _VALID_PLATFORMS:
-        platform = "both"
-
-    blind_mode = _parse_bool(request.POST.get("blind_mode"))
-    exclude_ids = _parse_exclude_ids(request.POST.get("exclude_source_ids"))
-
-    if mode == "rated":
-        player_rating = _parse_int(request.POST.get("player_rating"), DEFAULT_RATING)
+def _throttle_message(reason: str, retry_after: int, *, user: Any = None) -> str:
+    if reason == "safe_mode":
+        return "AI coaching is temporarily paused (Safe Mode). Drawing puzzles and cached hints/reveals still work!"
+    if reason == "club_only_cutoff":
+        if user is not None and getattr(user, "is_authenticated", False):
+            return (
+                "AI coaching is currently limited to approved club members. "
+                "Ask a club lead to approve your account—cached hints/reveals still work!"
+            )
         return (
-            ProblemFilter(
-                platform=platform,  # type: ignore[arg-type]
-                band="rated",
-                player_rating=player_rating,
-                exclude_source_ids=exclude_ids,
-            ),
-            blind_mode,
+            "AI coaching is currently limited to approved club members. "
+            "Log in with an approved club account, or browse puzzles and cached solutions."
         )
-
-    band = (request.POST.get("band") or "all").strip().lower()
-    if band not in _VALID_BANDS or band == "rated":
-        band = "all"
-    min_rating = _parse_int(request.POST.get("min_rating"))
-    max_rating = _parse_int(request.POST.get("max_rating"))
-    if min_rating is not None and max_rating is not None and min_rating > max_rating:
-        min_rating, max_rating = max_rating, min_rating
-    topics = _parse_topics_from_post(request)
-
-    return (
-        ProblemFilter(
-            platform=platform,  # type: ignore[arg-type]
-            band=band,  # type: ignore[arg-type]
-            min_rating=min_rating,
-            max_rating=max_rating,
-            topic=topics[0] if len(topics) == 1 else None,
-            topics=topics,
-            exclude_source_ids=exclude_ids,
-        ),
-        blind_mode,
-    )
-
-
-def _extract_passphrase(request: HttpRequest) -> str | None:
-    header_val = request.headers.get("X-Pack-Passphrase")
-    if header_val:
-        return header_val
-    return request.POST.get("passphrase")
-
-
-def _throttle_message(reason: str, retry_after: int) -> str:
     if reason == "daily_budget_exceeded":
         return "Today's daily AI quota is full. Drawing puzzles and cached hints/reveals still work!"
     if reason == "ip_rate_limit":
@@ -212,33 +130,28 @@ def play_home(request: HttpRequest) -> HttpResponse:
 @require_GET
 def shared_puzzle_view(request: HttpRequest, puzzle_id: str) -> HttpResponse:
     token, created = get_or_create_client_token(request)
-    blind_mode = _parse_bool(request.GET.get("blind"))
+    blind_mode = parse_bool(request.GET.get("blind"))
+    replay_fresh = parse_bool(request.GET.get("fresh"))
     try:
         puzzle = get_public_puzzle(puzzle_id, blind_mode=blind_mode, is_rated=False)
     except PuzzleNotFoundError as exc:
         raise Http404(str(exc)) from exc
+
+    restored = None
+    if request.user.is_authenticated and not replay_fresh:
+        restored = get_user_puzzle_restore_data(request.user.pk, puzzle_id)
+
+    replay_fresh_url = f"/p/{puzzle_id}?blind=1&fresh=1" if blind_mode else f"/p/{puzzle_id}?fresh=1"
     ctx = {
         **_base_ui_context(),
         "puzzle": puzzle,
         "is_shared_puzzle": True,
         "attempt_number": 1,
         "history_json": "[]",
+        "restored": restored,
+        "replay_fresh_url": replay_fresh_url,
     }
     response = render(request, "trainer/shared_puzzle.html", ctx)
-    return _attach_client_cookie(response, token, created)
-
-
-@require_GET
-def pack_builder_view(request: HttpRequest) -> HttpResponse:
-    token, created = get_or_create_client_token(request)
-    ctx = {
-        **_base_ui_context(),
-        "passphrase_required": bool(getattr(settings, "PACK_ADMIN_PASSPHRASE", "")),
-        "min_pack_size": MIN_PACK_SIZE,
-        "max_pack_size": MAX_PACK_SIZE,
-        "default_pack_size": DEFAULT_PACK_SIZE,
-    }
-    response = render(request, "trainer/pack_builder.html", ctx)
     return _attach_client_cookie(response, token, created)
 
 
@@ -251,9 +164,39 @@ def pack_runner_view(request: HttpRequest, pack_code: str) -> HttpResponse:
         raise Http404(str(exc)) from exc
 
     puzzles = pack_view["puzzles"]
-    requested_index = _parse_int(request.GET.get("i"), 0) or 0
+    replay_fresh = parse_bool(request.GET.get("fresh"))
+    server_pack_progress: dict[str, dict[str, Any]] = {}
+
+    if request.user.is_authenticated:
+        server_pack_progress = get_user_pack_progress(
+            request.user.pk, [p.id for p in puzzles]
+        )
+        if "i" not in request.GET and puzzles:
+            for idx, p in enumerate(puzzles):
+                if p.id not in server_pack_progress:
+                    if idx > 0:
+                        return redirect(f"/pack/{pack_code}?i={idx}")
+                    break
+
+    requested_index = parse_int(request.GET.get("i"), 0) or 0
     current_index = max(0, min(requested_index, len(puzzles) - 1)) if puzzles else 0
     current_puzzle = puzzles[current_index] if puzzles else None
+
+    restored = None
+    if request.user.is_authenticated and current_puzzle is not None and not replay_fresh:
+        restored = get_user_puzzle_restore_data(request.user.pk, current_puzzle.id)
+
+    pack_next_url = (
+        f"/pack/{pack_code}?i={current_index + 1}"
+        if current_index + 1 < len(puzzles)
+        else ""
+    )
+    pack_next_label = (
+        f"Next in Pack ({current_index + 2}/{len(puzzles)}) →"
+        if pack_next_url
+        else "View Pack Summary"
+    )
+    replay_fresh_url = f"/pack/{pack_code}?i={current_index}&fresh=1"
 
     ctx = {
         **_base_ui_context(),
@@ -261,6 +204,7 @@ def pack_runner_view(request: HttpRequest, pack_code: str) -> HttpResponse:
         "pack_puzzles_json": json.dumps(
             [{"id": p.id, "blind_mode": p.blind_mode} for p in puzzles]
         ),
+        "server_pack_progress_json": json.dumps(server_pack_progress),
         "current_index": current_index,
         "current_position": current_index + 1,
         "total_puzzles": len(puzzles),
@@ -268,6 +212,10 @@ def pack_runner_view(request: HttpRequest, pack_code: str) -> HttpResponse:
         "attempt_number": 1,
         "history_json": "[]",
         "in_pack": True,
+        "restored": restored,
+        "pack_next_url": pack_next_url,
+        "pack_next_label": pack_next_label,
+        "replay_fresh_url": replay_fresh_url,
     }
     response = render(request, "trainer/pack_runner.html", ctx)
     return _attach_client_cookie(response, token, created)
@@ -290,7 +238,14 @@ def service_worker_view(request: HttpRequest) -> HttpResponse:
 @require_POST
 def api_next_puzzle(request: HttpRequest) -> HttpResponse:
     token, created = get_or_create_client_token(request)
-    filters, blind_mode = _parse_filter_from_post(request)
+    if request.user.is_authenticated:
+        filters, blind_mode = parse_filter_from_post(
+            request,
+            override_player_rating=request.user.elo_rating,
+            override_exclude_ids=set(request.user.seen_source_ids or []),
+        )
+    else:
+        filters, blind_mode = parse_filter_from_post(request)
 
     try:
         puzzle, _ = draw_puzzle(
@@ -308,6 +263,9 @@ def api_next_puzzle(request: HttpRequest) -> HttpResponse:
             },
         )
         return _attach_client_cookie(response, token, created)
+
+    if request.user.is_authenticated:
+        record_user_seen_source(request.user.pk, puzzle.source_problem_id)
 
     response = render(
         request,
@@ -356,11 +314,12 @@ def _render_attempt_retry_state(
 @require_POST
 def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
     token, created = get_or_create_client_token(request)
-    attempt_number = _parse_int(request.POST.get("attempt_number"), 1) or 1
+    attempt_number = parse_int(request.POST.get("attempt_number"), 1) or 1
     draft_answer = (request.POST.get("answer") or "").strip()
     raw_history = request.POST.get("history") or "[]"
-    blind_mode = _parse_bool(request.POST.get("blind_mode"))
-    is_rated = _parse_bool(request.POST.get("is_rated"))
+    blind_mode = parse_bool(request.POST.get("blind_mode"))
+    is_rated = parse_bool(request.POST.get("is_rated"))
+    hints_used = max(0, min(parse_int(request.POST.get("hints_used"), 0) or 0, 2))
 
     try:
         parsed_history = json.loads(raw_history)
@@ -382,7 +341,11 @@ def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
         )
         return _attach_client_cookie(resp, token, created)
 
-    decision = check_ai_request_allowed(token, get_client_ip(request))
+    decision = check_ai_request_allowed(
+        token,
+        get_client_ip(request),
+        user=request.user,
+    )
     if not decision.allowed:
         resp = _render_attempt_retry_state(
             request,
@@ -392,8 +355,12 @@ def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
             draft_answer=draft_answer,
             blind_mode=blind_mode,
             is_rated=is_rated,
-            error_message=_throttle_message(decision.reason, decision.retry_after_seconds),
-            status_code=429,
+            error_message=_throttle_message(
+                decision.reason,
+                decision.retry_after_seconds,
+                user=request.user,
+            ),
+            status_code=_throttle_status(decision.reason),
         )
         return _attach_client_cookie(resp, token, created)
 
@@ -442,6 +409,18 @@ def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
         },
     ]
 
+    outcome_kind = "solved" if result.status == "solved" else "failed"
+    sync_result = None
+    if result.is_finished and request.user.is_authenticated:
+        sync_result = record_user_puzzle_resolution(
+            request.user.pk,
+            puzzle_id,
+            outcome_kind=outcome_kind,
+            attempt_number=result.attempt_number,
+            hints_used=hints_used,
+            is_rated=is_rated,
+        )
+
     resp = render(
         request,
         "trainer/partials/coaching_turn.html",
@@ -464,7 +443,8 @@ def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
                 if result.status == "solved"
                 else "Round complete — solution revealed"
             ),
-            "outcome_kind": "solved" if result.status == "solved" else "failed",
+            "outcome_kind": outcome_kind,
+            "sync_result": sync_result,
         },
     )
     return _attach_client_cookie(resp, token, created)
@@ -473,7 +453,7 @@ def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
 @require_POST
 def api_get_hint(request: HttpRequest, puzzle_id: str) -> HttpResponse:
     token, created = get_or_create_client_token(request)
-    hint_index = _parse_int(request.POST.get("hint_index"), 1) or 1
+    hint_index = parse_int(request.POST.get("hint_index"), 1) or 1
     try:
         cached = has_cached_hint(puzzle_id, hint_index)
     except PuzzleNotFoundError as exc:
@@ -482,7 +462,11 @@ def api_get_hint(request: HttpRequest, puzzle_id: str) -> HttpResponse:
         return _attach_client_cookie(HttpResponse(str(exc), status=400), token, created)
 
     if not cached:
-        decision = check_ai_request_allowed(token, get_client_ip(request))
+        decision = check_ai_request_allowed(
+            token,
+            get_client_ip(request),
+            user=request.user,
+        )
         if not decision.allowed:
             resp = render(
                 request,
@@ -490,10 +474,12 @@ def api_get_hint(request: HttpRequest, puzzle_id: str) -> HttpResponse:
                 {
                     "error_title": "Hint paused",
                     "error_message": _throttle_message(
-                        decision.reason, decision.retry_after_seconds
+                        decision.reason,
+                        decision.retry_after_seconds,
+                        user=request.user,
                     ),
                 },
-                status=429,
+                status=_throttle_status(decision.reason),
             )
             return _attach_client_cookie(resp, token, created)
 
@@ -534,15 +520,20 @@ def api_get_hint(request: HttpRequest, puzzle_id: str) -> HttpResponse:
 @require_POST
 def api_reveal_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
     token, created = get_or_create_client_token(request)
-    blind_mode = _parse_bool(request.POST.get("blind_mode"))
-    is_rated = _parse_bool(request.POST.get("is_rated"))
+    blind_mode = parse_bool(request.POST.get("blind_mode"))
+    is_rated = parse_bool(request.POST.get("is_rated"))
+    hints_used = max(0, min(parse_int(request.POST.get("hints_used"), 0) or 0, 2))
     try:
         cached = has_cached_takeaway(puzzle_id)
     except PuzzleNotFoundError as exc:
         raise Http404(str(exc)) from exc
 
     if not cached:
-        decision = check_ai_request_allowed(token, get_client_ip(request))
+        decision = check_ai_request_allowed(
+            token,
+            get_client_ip(request),
+            user=request.user,
+        )
         if not decision.allowed:
             resp = render(
                 request,
@@ -550,10 +541,12 @@ def api_reveal_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
                 {
                     "error_title": "Reveal paused",
                     "error_message": _throttle_message(
-                        decision.reason, decision.retry_after_seconds
+                        decision.reason,
+                        decision.retry_after_seconds,
+                        user=request.user,
                     ),
                 },
-                status=429,
+                status=_throttle_status(decision.reason),
             )
             return _attach_client_cookie(resp, token, created)
 
@@ -575,9 +568,20 @@ def api_reveal_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
         )
         return _attach_client_cookie(resp, token, created)
 
+    sync_result = None
+    if request.user.is_authenticated:
+        sync_result = record_user_puzzle_resolution(
+            request.user.pk,
+            puzzle_id,
+            outcome_kind="revealed",
+            attempt_number=0,
+            hints_used=hints_used,
+            is_rated=is_rated,
+        )
+
     resp = render(
         request,
-        "trainer/partials/resolution_card.html",
+        "trainer/partials/reveal_response.html",
         {
             **_base_ui_context(),
             "puzzle_id": puzzle_id,
@@ -587,6 +591,7 @@ def api_reveal_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
             "outcome_label": "Solution Revealed",
             "outcome_kind": "revealed",
             "attempt_number": 0,
+            "sync_result": sync_result,
         },
     )
     return _attach_client_cookie(resp, token, created)
@@ -602,198 +607,73 @@ def api_report_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
     except ValueError as exc:
         return HttpResponse(str(exc), status=400)
 
+    oob_rating = ""
+    if request.user.is_authenticated:
+        refunded_rating = refund_reported_puzzle_elo(request.user.pk, puzzle_id)
+        if refunded_rating is not None:
+            oob_rating = (
+                f'<strong id="nav-rating-val" hx-swap-oob="outerHTML">{refunded_rating}</strong>'
+            )
+
     return HttpResponse(
-        '<p class="report-thanks" data-reported="1">Thanks—flagged so this puzzle won\'t be served again (no rating penalty).</p>'
+        '<p class="report-thanks" data-reported="1">'
+        "Thanks—flagged so this puzzle won't be served again (no rating penalty)."
+        "</p>"
+        + oob_rating
     )
 
 
-@require_POST
-def api_pack_preview(request: HttpRequest) -> HttpResponse:
-    token, created = get_or_create_client_token(request)
-    if not verify_pack_passphrase(_extract_passphrase(request)):
-        return _attach_client_cookie(
-            render(
-                request,
-                "trainer/partials/error_banner.html",
-                {
-                    "error_title": "Club officer passphrase required",
-                    "error_message": "Enter the shared club-officer passphrase to build or swap packs.",
-                },
-                status=403,
-            ),
-            token,
-            created,
-        )
-
-    filters, blind_mode = _parse_filter_from_post(request, force_practice=True)
-    count = _parse_int(request.POST.get("count"), DEFAULT_PACK_SIZE) or DEFAULT_PACK_SIZE
-    title = (request.POST.get("title") or "Club Warm-up Pack").strip()[:120]
-
-    try:
-        puzzles = preview_pack(
-            filters,
-            count=count,
-            blind_mode=blind_mode,
-        )
-    except (ValueError, NoEligibleProblemError) as exc:
-        empty_reason = exc.reason if isinstance(exc, NoEligibleProblemError) else ""
-        return _attach_client_cookie(
-            render(
-                request,
-                "trainer/partials/error_banner.html",
-                {
-                    "error_title": "Could not build preview",
-                    "error_message": str(exc),
-                    "empty_reason": empty_reason,
-                },
-            ),
-            token,
-            created,
-        )
-
-    resp = render(
+def _render_history_dialog_body(
+    request: HttpRequest,
+    *,
+    include_nav_oob: bool = False,
+) -> HttpResponse:
+    request.user.refresh_from_db(fields=["elo_rating", "total_solved", "seen_source_ids"])
+    return render(
         request,
-        "trainer/partials/pack_preview.html",
+        "trainer/partials/history_dialog_body.html",
         {
-            "title": title,
-            "puzzles": puzzles,
-            "blind_mode": blind_mode,
-            "filter_platform": filters.platform,
-            "filter_band": filters.band,
-            "filter_topics": list(filters.effective_topics),
-            "filter_min": "" if filters.min_rating is None else filters.min_rating,
-            "filter_max": "" if filters.max_rating is None else filters.max_rating,
+            "default_rating": DEFAULT_RATING,
+            "elo_rating": request.user.elo_rating,
+            "total_solved": request.user.total_solved,
+            "seen_count": len(request.user.seen_source_ids or []),
+            "history_items": get_user_recent_history(request.user.pk, limit=30),
+            "include_nav_oob": include_nav_oob,
         },
     )
-    return _attach_client_cookie(resp, token, created)
 
 
+@api_login_required()
+@require_GET
+def api_me_history(request: HttpRequest) -> HttpResponse:
+    return _render_history_dialog_body(request, include_nav_oob=False)
+
+
+@api_login_required()
 @require_POST
-def api_pack_swap(request: HttpRequest) -> HttpResponse:
-    token, created = get_or_create_client_token(request)
-    if not verify_pack_passphrase(_extract_passphrase(request)):
-        return _attach_client_cookie(
-            render(
-                request,
-                "trainer/partials/error_banner.html",
-                {
-                    "error_title": "Club officer passphrase required",
-                    "error_message": "Invalid passphrase.",
-                },
-                status=403,
-            ),
-            token,
-            created,
-        )
+def api_me_reset_rating(request: HttpRequest) -> HttpResponse:
+    reset_user_rating(request.user.pk)
+    return _render_history_dialog_body(request, include_nav_oob=True)
 
-    filters, blind_mode = _parse_filter_from_post(request, force_practice=True)
 
-    current_ids = [pid.strip() for pid in request.POST.getlist("puzzle_ids") if pid.strip()]
-    slot_index = _parse_int(request.POST.get("slot_index"), 0) or 0
-    title = (request.POST.get("title") or "Club Warm-up Pack").strip()[:120]
+@api_login_required()
+@require_POST
+def api_me_clear_seen(request: HttpRequest) -> HttpResponse:
+    clear_user_seen_sources(request.user.pk)
+    return _render_history_dialog_body(request, include_nav_oob=False)
 
-    def _existing_puzzles() -> list:
-        out = []
-        for pid in current_ids:
-            try:
-                out.append(get_public_puzzle(pid, blind_mode=blind_mode, is_rated=False))
-            except PuzzleNotFoundError:
-                continue
-        return out
 
-    base_ctx = {
-        "title": title,
-        "blind_mode": blind_mode,
-        "filter_platform": filters.platform,
-        "filter_band": filters.band,
-        "filter_topics": list(filters.effective_topics),
-        "filter_min": "" if filters.min_rating is None else filters.min_rating,
-        "filter_max": "" if filters.max_rating is None else filters.max_rating,
-    }
+@api_login_required(json_response=True)
+@require_POST
+def api_me_import_local(request: HttpRequest) -> HttpResponse:
+    try:
+        payload = json.loads(request.body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return JsonResponse({"ok": False, "error": "Invalid JSON body."}, status=400)
 
     try:
-        replacement = swap_pack_slot(
-            filters,
-            exclude_puzzle_ids=current_ids,
-            blind_mode=blind_mode,
-        )
-    except NoEligibleProblemError as exc:
-        return _attach_client_cookie(
-            render(
-                request,
-                "trainer/partials/pack_preview.html",
-                {
-                    **base_ctx,
-                    "puzzles": _existing_puzzles(),
-                    "swap_error": str(exc),
-                },
-            ),
-            token,
-            created,
-        )
+        result = import_local_progress(request.user.pk, payload)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
 
-    puzzles = []
-    for idx, pid in enumerate(current_ids):
-        if idx == slot_index:
-            puzzles.append(replacement)
-        else:
-            puzzles.append(get_public_puzzle(pid, blind_mode=blind_mode, is_rated=False))
-
-    resp = render(
-        request,
-        "trainer/partials/pack_preview.html",
-        {
-            **base_ctx,
-            "puzzles": puzzles,
-        },
-    )
-    return _attach_client_cookie(resp, token, created)
-
-
-@require_POST
-def api_pack_publish(request: HttpRequest) -> HttpResponse:
-    token, created = get_or_create_client_token(request)
-    if not verify_pack_passphrase(_extract_passphrase(request)):
-        return _attach_client_cookie(
-            render(
-                request,
-                "trainer/partials/error_banner.html",
-                {
-                    "error_title": "Club officer passphrase required",
-                    "error_message": "Invalid passphrase.",
-                },
-                status=403,
-            ),
-            token,
-            created,
-        )
-
-    title = (request.POST.get("title") or "").strip()
-    puzzle_ids = request.POST.getlist("puzzle_ids")
-    blind_mode = _parse_bool(request.POST.get("blind_mode"))
-
-    try:
-        pack = publish_pack(title, puzzle_ids, blind_mode=blind_mode)
-    except (ValueError, PuzzleNotFoundError) as exc:
-        return _attach_client_cookie(
-            render(
-                request,
-                "trainer/partials/error_banner.html",
-                {"error_title": "Could not publish pack", "error_message": str(exc)},
-                status=400,
-            ),
-            token,
-            created,
-        )
-
-    share_path = f"/pack/{pack.code}"
-    resp = render(
-        request,
-        "trainer/partials/pack_preview.html",
-        {
-            "published_pack": pack,
-            "share_path": share_path,
-            "puzzle_count": len(puzzle_ids),
-        },
-    )
-    return _attach_client_cookie(resp, token, created)
+    return JsonResponse(result)

@@ -7,18 +7,26 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from django.conf import settings
 from django.http import HttpRequest
 from django.utils import timezone
 
+from accounts.models import SiteControl
 from trainer.models import DailyAIUsage
 
 CLIENT_COOKIE_NAME = "cp_client_id"
 WINDOW_SECONDS = 60.0
 
-ThrottleReason = Literal["ok", "client_rate_limit", "ip_rate_limit", "daily_budget_exceeded"]
+ThrottleReason = Literal[
+    "ok",
+    "client_rate_limit",
+    "ip_rate_limit",
+    "daily_budget_exceeded",
+    "safe_mode",
+    "club_only_cutoff",
+]
 
 
 @dataclass(frozen=True)
@@ -84,8 +92,15 @@ def get_default_limiter() -> SlidingWindowLimiter:
     return _DEFAULT_LIMITER
 
 
-def is_daily_budget_exceeded() -> bool:
-    budget = getattr(settings, "DAILY_AI_BUDGET", 900)
+def effective_daily_ai_budget(site_control: SiteControl | None = None) -> int:
+    control = site_control if site_control is not None else SiteControl.get_solo()
+    if control.daily_ai_budget_override is not None:
+        return int(control.daily_ai_budget_override)
+    return int(getattr(settings, "DAILY_AI_BUDGET", 900))
+
+
+def is_daily_budget_exceeded(site_control: SiteControl | None = None) -> bool:
+    budget = effective_daily_ai_budget(site_control)
     usage = DailyAIUsage.objects.filter(date=timezone.localdate()).first()
     total = usage.total_calls if usage is not None else 0
     return total >= budget
@@ -95,10 +110,33 @@ def check_ai_request_allowed(
     client_token: str,
     ip_address: str,
     *,
+    user: Any = None,
     limiter: SlidingWindowLimiter | None = None,
     check_daily_budget: bool = True,
 ) -> ThrottleDecision:
-    if check_daily_budget and is_daily_budget_exceeded():
+    site_control = SiteControl.get_solo()
+
+    if site_control.ai_access_mode == SiteControl.AIAccessMode.SAFE_MODE:
+        return ThrottleDecision(
+            allowed=False,
+            retry_after_seconds=3600,
+            reason="safe_mode",
+        )
+
+    if site_control.ai_access_mode == SiteControl.AIAccessMode.CLUB_ONLY:
+        has_access = bool(
+            user is not None
+            and getattr(user, "is_authenticated", False)
+            and getattr(user, "has_club_access", False)
+        )
+        if not has_access:
+            return ThrottleDecision(
+                allowed=False,
+                retry_after_seconds=3600,
+                reason="club_only_cutoff",
+            )
+
+    if check_daily_budget and is_daily_budget_exceeded(site_control):
         return ThrottleDecision(
             allowed=False,
             retry_after_seconds=3600,
@@ -108,9 +146,14 @@ def check_ai_request_allowed(
     active_limiter = limiter or _DEFAULT_LIMITER
     client_limit = getattr(settings, "CLIENT_AI_LIMIT_PER_MIN", 12)
     ip_limit = getattr(settings, "IP_AI_LIMIT_PER_MIN", 240)
+    if user is not None and getattr(user, "is_authenticated", False):
+        actor_key = f"user:{user.pk}"
+    else:
+        actor_key = f"client:{client_token}"
+
     return active_limiter.check_and_record(
         [
-            (f"client:{client_token}", client_limit, "client_rate_limit"),
+            (actor_key, client_limit, "client_rate_limit"),
             (f"ip:{ip_address}", ip_limit, "ip_rate_limit"),
         ]
     )
@@ -128,12 +171,3 @@ def get_client_ip(request: HttpRequest) -> str:
     if forwarded:
         return forwarded.split(",")[0].strip()
     return request.META.get("REMOTE_ADDR", "127.0.0.1").strip() or "127.0.0.1"
-
-
-def verify_pack_passphrase(provided: str | None) -> bool:
-    expected = (getattr(settings, "PACK_ADMIN_PASSPHRASE", "") or "").strip()
-    if not expected:
-        return True
-    if not provided:
-        return False
-    return secrets.compare_digest(provided.strip(), expected)

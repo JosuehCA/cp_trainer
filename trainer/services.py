@@ -38,6 +38,7 @@ from trainer.problem_bank import (
     normalize_topics,
 )
 from trainer.statement_formatter import format_source_problem
+from trainer.throttling import effective_daily_ai_budget
 
 
 class PuzzleNotFoundError(Exception):
@@ -146,7 +147,7 @@ def _to_resolution_dto(puzzle: Puzzle) -> ResolutionDTO:
 
 
 def _ensure_within_daily_budget() -> None:
-    budget = getattr(settings, "DAILY_AI_BUDGET", 900)
+    budget = effective_daily_ai_budget()
     today = timezone.localdate()
     usage = DailyAIUsage.objects.filter(date=today).first()
     total = usage.total_calls if usage is not None else 0
@@ -477,7 +478,13 @@ def swap_pack_slot(
     return dto
 
 
-def publish_pack(title: str, puzzle_ids: list[str], *, blind_mode: bool = False) -> Pack:
+def publish_pack(
+    title: str,
+    puzzle_ids: list[str],
+    *,
+    blind_mode: bool = False,
+    created_by=None,
+) -> Pack:
     cleaned_title = (title or "").strip()[:120]
     if not cleaned_title:
         raise ValueError("Pack title must not be empty.")
@@ -488,7 +495,11 @@ def publish_pack(title: str, puzzle_ids: list[str], *, blind_mode: bool = False)
     if len(found) != len(deduped_ids):
         raise PuzzleNotFoundError("One or more puzzle IDs do not exist.")
     with transaction.atomic():
-        pack = Pack.objects.create(title=cleaned_title, blind_mode=blind_mode)
+        pack = Pack.objects.create(
+            title=cleaned_title,
+            blind_mode=blind_mode,
+            created_by=created_by,
+        )
         for pos, pid in enumerate(deduped_ids):
             PackPuzzle.objects.create(pack=pack, puzzle=found[pid], position=pos)
     return pack

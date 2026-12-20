@@ -4,6 +4,7 @@ import math
 import secrets
 import string
 
+from django.conf import settings
 from django.db import models
 
 from trainer.config import atcoder_color_label
@@ -103,6 +104,13 @@ class Pack(models.Model):
     )
     title = models.CharField(max_length=120)
     blind_mode = models.BooleanField(default=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_packs",
+    )
     puzzles = models.ManyToManyField(Puzzle, through="PackPuzzle", related_name="packs")
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -142,3 +150,42 @@ class DailyAIUsage(models.Model):
     @property
     def total_calls(self) -> int:
         return self.generation_calls + self.coaching_calls
+
+
+class UserPuzzleProgress(models.Model):
+    class Outcome(models.TextChoices):
+        SOLVED = "solved", "Solved"
+        FAILED = "failed", "Failed"
+        REVEALED = "revealed", "Revealed"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="puzzle_progress",
+    )
+    puzzle = models.ForeignKey(
+        Puzzle,
+        on_delete=models.CASCADE,
+        related_name="user_progress",
+    )
+    outcome_kind = models.CharField(max_length=16, choices=Outcome.choices)
+    attempt_number = models.PositiveSmallIntegerField(default=0)
+    hints_used = models.PositiveSmallIntegerField(default=0)
+    is_rated = models.BooleanField(default=False)
+    elo_delta = models.SmallIntegerField(default=0)
+    reported = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "puzzle"],
+                name="unique_user_puzzle_progress",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["user", "-updated_at"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"Progress(user={self.user_id}, puzzle={self.puzzle_id}, {self.outcome_kind})"

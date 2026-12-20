@@ -16,7 +16,13 @@
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/contrib/auto-render.min.js" defer crossorigin="anonymous"></script>
   <script src="{% static 'trainer/js/app.js' %}" defer></script>
 </head>
-<body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}' data-default-rating="{{ default_rating|default:800 }}" data-elo-k="{{ elo_k_factor|default:32 }}">
+<body
+  hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+  data-default-rating="{{ default_rating|default:800 }}"
+  data-elo-k="{{ elo_k_factor|default:32 }}"
+  data-authenticated="{% if request.user.is_authenticated %}1{% else %}0{% endif %}"
+  data-user-rating="{% if request.user.is_authenticated %}{{ request.user.elo_rating }}{% else %}{{ default_rating|default:800 }}{% endif %}"
+>
   <header class="top-nav">
     <div class="top-nav-inner">
       <a class="brand" href="/">
@@ -24,43 +30,78 @@
         <span>CP Trainer</span>
       </a>
       <nav class="nav-actions" aria-label="Main navigation">
-        <span class="stat-pill" id="nav-rating-pill" title="Local Rated Elo">Elo <strong id="nav-rating-val">800</strong></span>
+        <span class="stat-pill" id="nav-rating-pill" title="{% if request.user.is_authenticated %}Synced Rated Elo{% else %}Local Rated Elo{% endif %}">
+          Elo <strong id="nav-rating-val">{% if request.user.is_authenticated %}{{ request.user.elo_rating }}{% else %}{{ default_rating|default:800 }}{% endif %}</strong>
+        </span>
         <button type="button" class="btn-ghost btn-sm" id="open-history-btn">History</button>
-        <a class="btn-ghost btn-sm" href="/packs/new">Club Pack</a>
+        {% if request.user.is_club_admin %}
+          <a class="btn-ghost btn-sm" href="/club/">Club Admin</a>
+        {% endif %}
+        {% if request.user.is_authenticated %}
+          <a class="btn-ghost btn-sm" href="{% url 'accounts:settings' %}">@{{ request.user.username }}</a>
+        {% else %}
+          <a class="btn-ghost btn-sm" href="{% url 'accounts:login' %}">Log in</a>
+        {% endif %}
       </nav>
     </div>
   </header>
 
   <main class="app-shell">
+    {% if messages %}
+      <div class="flash-stack" aria-live="polite">
+        {% for message in messages %}
+          <div class="alert-banner {% if 'error' in message.tags %}alert-warn{% else %}alert-info{% endif %}" role="status">
+            {{ message }}
+          </div>
+        {% endfor %}
+      </div>
+    {% endif %}
     {% block content %}{% endblock %}
   </main>
 
   <dialog id="history-dialog" closedby="any" aria-labelledby="history-title">
     <div class="dialog-header">
-      <h1 id="history-title">Your Local Stats &amp; History</h1>
+      <h1 id="history-title">
+        {% if request.user.is_authenticated %}
+          Synced Stats &amp; History (@{{ request.user.username }})
+        {% else %}
+          Your Local Stats &amp; History
+        {% endif %}
+      </h1>
       <form method="dialog">
         <button type="submit" class="btn-ghost btn-sm" aria-label="Close history">Close</button>
       </form>
     </div>
-    <div class="dialog-body">
+    <div class="dialog-body" id="history-dialog-body">
       <div class="stats-grid">
         <div class="stat-box">
           <span class="stat-label">Rated Elo</span>
-          <strong class="stat-big" id="dlg-rating-val">800</strong>
+          <strong class="stat-big" id="dlg-rating-val">
+            {% if request.user.is_authenticated %}{{ request.user.elo_rating }}{% else %}{{ default_rating|default:800 }}{% endif %}
+          </strong>
         </div>
         <div class="stat-box">
           <span class="stat-label">Solved</span>
-          <strong class="stat-big" id="dlg-solved-val">0</strong>
+          <strong class="stat-big" id="dlg-solved-val">
+            {% if request.user.is_authenticated %}{{ request.user.total_solved }}{% else %}0{% endif %}
+          </strong>
         </div>
       </div>
-      <div class="dialog-controls">
-        <button type="button" class="btn-secondary btn-sm" id="reset-rating-btn">Reset Rating to 800</button>
-        <button type="button" class="btn-secondary btn-sm" id="clear-seen-btn">Clear Seen List</button>
-      </div>
-      <h2 class="section-subhead">Recent Puzzles</h2>
-      <ul class="history-list" id="history-list">
-        <li class="muted">No puzzles completed on this device yet.</li>
-      </ul>
+      {% if request.user.is_authenticated %}
+        <p class="muted">Loading synced history…</p>
+      {% else %}
+        <div class="dialog-controls">
+          <button type="button" class="btn-secondary btn-sm" id="reset-rating-btn">Reset Rating to 800</button>
+          <button type="button" class="btn-secondary btn-sm" id="clear-seen-btn">Clear Seen List</button>
+        </div>
+        <p class="muted small-meta">
+          Playing as a guest. <a href="{% url 'accounts:login' %}">Log in</a> or <a href="{% url 'accounts:signup' %}">create an account</a> to sync stats across devices.
+        </p>
+        <h2 class="section-subhead">Recent Puzzles</h2>
+        <ul class="history-list" id="history-list">
+          <li class="muted">No puzzles completed on this device yet.</li>
+        </ul>
+      {% endif %}
     </div>
   </dialog>
 </body>

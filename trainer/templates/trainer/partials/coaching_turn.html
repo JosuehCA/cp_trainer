@@ -88,6 +88,9 @@
     <div id="resolution-slot" hx-swap-oob="innerHTML">
       {% include "trainer/partials/resolution_card.html" %}
     </div>
+    {% if sync_result and not sync_result.already_recorded %}
+      <strong id="nav-rating-val" hx-swap-oob="outerHTML">{{ sync_result.new_rating }}</strong>
+    {% endif %}
   {% else %}
     <span class="turn-badge" id="turn-badge" hx-swap-oob="outerHTML">Turn {{ next_attempt_number }} of {{ max_attempts }}</span>
     <div id="composer-block" hx-swap-oob="outerHTML">

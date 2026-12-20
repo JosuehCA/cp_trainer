@@ -1,4 +1,4 @@
-const CACHE_NAME = "cp-trainer-shell-v5";
+const CACHE_NAME = "cp-trainer-shell-v6";
 const SHELL_ASSETS = ["/static/trainer/css/app.css", "/static/trainer/js/app.js"];
 
 self.addEventListener("install", (event) => {

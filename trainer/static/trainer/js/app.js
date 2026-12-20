@@ -2,14 +2,19 @@
   "use strict";
 
   const STORAGE_KEY = "cp_trainer_state_v1";
-  const PACK_PASS_KEY = "cp_trainer_pack_passphrase";
 
   const bodyDataset = document.body ? document.body.dataset : {};
   const DEFAULT_RATING = parseInt(bodyDataset.defaultRating || "800", 10);
   const ELO_K = parseInt(bodyDataset.eloK || "32", 10);
+  const IS_AUTHENTICATED = bodyDataset.authenticated === "1";
 
   let hintsUsedOnActive = 0;
+  let serverPackProgress = {};
   const feedbackTimers = new WeakMap();
+
+  function getCsrfToken() {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+  }
 
   function flashButtonFeedback(button, message) {
     if (!button.dataset.origLabel) {
@@ -84,7 +89,58 @@
     }
   }
 
+  function summarizeLocalImportableState() {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(STORAGE_KEY);
+    } catch {
+      return null;
+    }
+    if (!raw) return null;
+    const state = loadState();
+    const completedCount = Object.values(state.puzzleHistory || {}).filter(
+      (item) => item && ["solved", "failed", "revealed"].includes(item.outcomeKind)
+    ).length;
+    const solved = Number(state.totalSolved || 0);
+    const rating = Number(state.rating || DEFAULT_RATING);
+    const seenCount = Array.isArray(state.seenSourceIds) ? state.seenSourceIds.length : 0;
+    if (solved <= 0 && rating === DEFAULT_RATING && completedCount === 0 && seenCount === 0) {
+      return null;
+    }
+    return {
+      state,
+      rating,
+      totalSolved: solved,
+      completedCount,
+      seenCount,
+    };
+  }
+
+  function hydrateLocalImportBoxes(root = document) {
+    if (!IS_AUTHENTICATED) return;
+    const containers = root.querySelectorAll
+      ? root.querySelectorAll('[data-local-import-container="1"]')
+      : [];
+    if (!containers.length) return;
+    const info = summarizeLocalImportableState();
+    containers.forEach((box) => {
+      if (!info) {
+        box.hidden = true;
+        return;
+      }
+      const summaryEl = box.querySelector('[data-import-summary="1"]');
+      if (summaryEl) {
+        const puzzleWord = info.completedCount === 1 ? "puzzle" : "puzzles";
+        summaryEl.textContent =
+          `Saved in this browser: Elo ${info.rating} · ${info.totalSolved} solved` +
+          ` · ${info.completedCount} recorded ${puzzleWord}.`;
+      }
+      box.hidden = false;
+    });
+  }
+
   function syncHeaderStats() {
+    if (IS_AUTHENTICATED) return;
     const state = loadState();
     const navRating = document.getElementById("nav-rating-val");
     const dlgRating = document.getElementById("dlg-rating-val");
@@ -100,6 +156,7 @@
   }
 
   function renderHistoryList() {
+    if (IS_AUTHENTICATED) return;
     const list = document.getElementById("history-list");
     if (!list) return;
     const state = loadState();
@@ -169,7 +226,7 @@
   }
 
   function recordSeenSourceId(sourceId) {
-    if (!sourceId) return;
+    if (IS_AUTHENTICATED || !sourceId) return;
     const state = loadState();
     const numericId = parseInt(sourceId, 10);
     if (!Number.isFinite(numericId)) return;
@@ -215,12 +272,62 @@
     }
   }
 
+  function initServerPackProgress() {
+    if (!IS_AUTHENTICATED) return;
+    const packRoot = document.getElementById("pack-runner-root");
+    if (!packRoot) return;
+    try {
+      serverPackProgress = JSON.parse(packRoot.dataset.serverPackProgress || "{}");
+    } catch {
+      serverPackProgress = {};
+    }
+  }
+
+  function configurePackNextButton(resEl) {
+    const packRoot = document.getElementById("pack-runner-root");
+    if (!packRoot) return;
+    const code = packRoot.dataset.packCode;
+    const idx = parseInt(packRoot.dataset.packIndex || "0", 10);
+    const total = parseInt(packRoot.dataset.packTotal || "1", 10);
+    const nextBtn = resEl.querySelector("#next-puzzle-btn");
+    if (nextBtn) {
+      if (idx + 1 < total) {
+        nextBtn.textContent = `Next in Pack (${idx + 2}/${total}) →`;
+        nextBtn.dataset.packNextUrl = `/pack/${code}?i=${idx + 1}`;
+      } else {
+        nextBtn.textContent = "View Pack Summary";
+        nextBtn.dataset.packShowSummary = "1";
+      }
+    }
+  }
+
   function handleResolutionMounted(resEl) {
     const puzzleId = resEl.dataset.puzzleId;
     if (!puzzleId) return;
     const outcomeKind = resEl.dataset.outcomeKind || "revealed";
     const attemptNumber = parseInt(resEl.dataset.attemptNumber || "0", 10);
     const isRated = resEl.dataset.isRated === "1";
+
+    // Remove composer on reveal so player can't keep submitting
+    const composer = document.getElementById("composer-block");
+    if (composer) composer.innerHTML = "";
+    const turnBadge = document.getElementById("turn-badge");
+    if (turnBadge) turnBadge.textContent = "Finished";
+
+    configurePackNextButton(resEl);
+
+    if (IS_AUTHENTICATED) {
+      const packRoot = document.getElementById("pack-runner-root");
+      if (packRoot && !serverPackProgress[puzzleId]) {
+        serverPackProgress[puzzleId] = {
+          outcomeKind,
+          attemptNumber: attemptNumber || 3,
+        };
+      }
+      updatePackUi();
+      return;
+    }
+
     const normDiff = parseInt(resEl.dataset.normDifficulty || "1200", 10);
     const takeaway = resEl.querySelector("[data-takeaway-text]")?.textContent || "";
     const topics = Array.from(resEl.querySelectorAll(".topic-chip")).map((el) => el.textContent);
@@ -270,34 +377,15 @@
       }
     }
 
-    // Remove composer on reveal so player can't keep submitting
-    const composer = document.getElementById("composer-block");
-    if (composer) composer.innerHTML = "";
-    const turnBadge = document.getElementById("turn-badge");
-    if (turnBadge) turnBadge.textContent = "Finished";
-
-    // Update Club Pack Runner progress if inside a pack (never downgrade an already-recorded slot)
     const packRoot = document.getElementById("pack-runner-root");
     if (packRoot) {
       const code = packRoot.dataset.packCode;
-      const idx = parseInt(packRoot.dataset.packIndex || "0", 10);
-      const total = parseInt(packRoot.dataset.packTotal || "1", 10);
       if (!state.packProgress[code]) state.packProgress[code] = {};
       if (!state.packProgress[code][puzzleId]) {
         state.packProgress[code][puzzleId] = {
           outcomeKind,
           attemptNumber: attemptNumber || 3,
         };
-      }
-      const nextBtn = resEl.querySelector("#next-puzzle-btn");
-      if (nextBtn) {
-        if (idx + 1 < total) {
-          nextBtn.textContent = `Next in Pack (${idx + 2}/${total}) →`;
-          nextBtn.dataset.packNextUrl = `/pack/${code}?i=${idx + 1}`;
-        } else {
-          nextBtn.textContent = "View Pack Summary";
-          nextBtn.dataset.packShowSummary = "1";
-        }
       }
     }
 
@@ -312,8 +400,9 @@
     const code = packRoot.dataset.packCode;
     const title = packRoot.dataset.packTitle || "Club Pack";
     const puzzles = JSON.parse(packRoot.dataset.packPuzzles || "[]");
-    const state = loadState();
-    const progress = state.packProgress[code] || {};
+    const progress = IS_AUTHENTICATED
+      ? serverPackProgress || {}
+      : loadState().packProgress[code] || {};
 
     let solvedCount = 0;
     let completedCount = 0;
@@ -352,6 +441,7 @@
   }
 
   function resumeFirstUnsolvedPackSlotIfDefaultUrl() {
+    if (IS_AUTHENTICATED) return;
     const packRoot = document.getElementById("pack-runner-root");
     if (!packRoot) return;
     const params = new URLSearchParams(window.location.search);
@@ -367,6 +457,7 @@
   }
 
   function restoreSavedSharedPuzzleIfPresent() {
+    if (IS_AUTHENTICATED) return;
     const stage = document.querySelector('[data-shared-puzzle="1"]');
     if (!stage) return;
     const puzzleId = stage.dataset.sharedPuzzleId;
@@ -563,6 +654,7 @@
     const playForm = document.getElementById("play-filter-form");
     if (playForm) {
       playForm.addEventListener("htmx:configRequest", (evt) => {
+        if (IS_AUTHENTICATED) return;
         const state = loadState();
         syncHeaderStats();
         evt.detail.parameters.player_rating = String(state.rating);
@@ -608,14 +700,92 @@
     syncSummary();
   }
 
+  async function handleLocalImportClick(btn) {
+    const info = summarizeLocalImportableState();
+    const box = btn.closest('[data-local-import-container="1"]');
+    const statusEl = box?.querySelector('[data-import-status="1"]');
+    if (!info) {
+      if (box) box.hidden = true;
+      return;
+    }
+
+    btn.disabled = true;
+    if (statusEl) statusEl.textContent = "Importing local progress…";
+
+    try {
+      const resp = await fetch("/api/me/import-local", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": getCsrfToken(),
+        },
+        body: JSON.stringify(info.state),
+      });
+      const contentType = resp.headers.get("content-type") || "";
+      if (!resp.ok || !contentType.includes("application/json")) {
+        if (statusEl) statusEl.textContent = "Import failed—please log in again and retry.";
+        btn.disabled = false;
+        return;
+      }
+      const data = await resp.json();
+      if (!data || data.ok !== true) {
+        if (statusEl) statusEl.textContent = data?.error || "Import failed.";
+        btn.disabled = false;
+        return;
+      }
+
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+
+      const navRating = document.getElementById("nav-rating-val");
+      if (navRating && data.elo_rating != null) navRating.textContent = String(data.elo_rating);
+      const settingsElo = document.getElementById("settings-elo-val");
+      if (settingsElo && data.elo_rating != null) settingsElo.textContent = String(data.elo_rating);
+      const settingsSolved = document.getElementById("settings-solved-val");
+      if (settingsSolved && data.total_solved != null) {
+        settingsSolved.textContent = String(data.total_solved);
+      }
+
+      document
+        .querySelectorAll('[data-local-import-container="1"]')
+        .forEach((el) => {
+          el.hidden = true;
+        });
+
+      const dialog = document.getElementById("history-dialog");
+      if (dialog && dialog.open && window.htmx) {
+        window.htmx.ajax("GET", "/api/me/history", {
+          target: "#history-dialog-body",
+          swap: "innerHTML",
+        });
+      }
+    } catch {
+      if (statusEl) statusEl.textContent = "Network error while importing. Local data was kept.";
+      btn.disabled = false;
+    }
+  }
+
   function setupDialogAndGlobalClicks() {
     const dialog = document.getElementById("history-dialog");
     const openBtn = document.getElementById("open-history-btn");
     if (openBtn && dialog) {
       openBtn.addEventListener("click", () => {
-        syncHeaderStats();
-        renderHistoryList();
-        dialog.showModal();
+        if (IS_AUTHENTICATED) {
+          dialog.showModal();
+          if (window.htmx) {
+            window.htmx.ajax("GET", "/api/me/history", {
+              target: "#history-dialog-body",
+              swap: "innerHTML",
+            });
+          }
+        } else {
+          syncHeaderStats();
+          renderHistoryList();
+          dialog.showModal();
+        }
       });
     }
 
@@ -635,7 +805,7 @@
     }
 
     const resetRatingBtn = document.getElementById("reset-rating-btn");
-    if (resetRatingBtn) {
+    if (resetRatingBtn && !IS_AUTHENTICATED) {
       resetRatingBtn.addEventListener("click", () => {
         const state = loadState();
         state.rating = DEFAULT_RATING;
@@ -645,7 +815,7 @@
     }
 
     const clearSeenBtn = document.getElementById("clear-seen-btn");
-    if (clearSeenBtn) {
+    if (clearSeenBtn && !IS_AUTHENTICATED) {
       clearSeenBtn.addEventListener("click", () => {
         const state = loadState();
         state.seenSourceIds = [];
@@ -654,32 +824,38 @@
       });
     }
 
-    // Pack Builder passphrase persistence in sessionStorage
-    const passInput = document.getElementById("pack-passphrase");
-    if (passInput) {
-      const savedPass = sessionStorage.getItem(PACK_PASS_KEY);
-      if (savedPass && !passInput.value) passInput.value = savedPass;
-      passInput.addEventListener("input", () => {
-        sessionStorage.setItem(PACK_PASS_KEY, passInput.value);
-      });
-    }
-
+    // Inject active hint count on attempt & reveal HTMX requests so OOB swaps never drop it
     document.body.addEventListener("htmx:configRequest", (evt) => {
       const path = evt.detail?.path || "";
-      if (path.startsWith("/api/packs")) {
-        const pass =
-          document.getElementById("pack-passphrase")?.value ||
-          sessionStorage.getItem(PACK_PASS_KEY) ||
-          "";
-        if (pass) {
-          evt.detail.headers["X-Pack-Passphrase"] = pass;
-        }
+      if (path.startsWith("/api/puzzles/") && (path.endsWith("/attempt") || path.endsWith("/reveal"))) {
+        evt.detail.parameters.hints_used = String(hintsUsedOnActive);
       }
     });
 
     document.body.addEventListener("click", async (evt) => {
       const target = evt.target;
       if (!(target instanceof Element)) return;
+
+      const importBtn = target.closest('[data-import-local-btn="1"]');
+      if (importBtn) {
+        await handleLocalImportClick(importBtn);
+        return;
+      }
+
+      const discardBtn = target.closest('[data-discard-local-btn="1"]');
+      if (discardBtn) {
+        try {
+          localStorage.removeItem(STORAGE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+        document
+          .querySelectorAll('[data-local-import-container="1"]')
+          .forEach((el) => {
+            el.hidden = true;
+          });
+        return;
+      }
 
       const shareBtn = target.closest("[data-share-path]");
       if (shareBtn) {
@@ -732,7 +908,14 @@
         return;
       }
 
-      if (target.closest("#replay-fresh-btn")) {
+      const replayBtn = target.closest("#replay-fresh-btn");
+      if (replayBtn && replayBtn.tagName === "BUTTON") {
+        if (IS_AUTHENTICATED) {
+          const url = new URL(window.location.href);
+          url.searchParams.set("fresh", "1");
+          window.location.href = url.toString();
+          return;
+        }
         const stage = document.querySelector('[data-shared-puzzle="1"]');
         const pid = stage?.dataset.sharedPuzzleId;
         if (pid) {
@@ -756,10 +939,16 @@
   }
 
   function setupHtmxLifecycle() {
-    // Allow HTMX 2.x to swap server-rendered 400/403/429 error & retry banners
+    // Allow HTMX 2.x to swap server-rendered 400/403/404/429/503 error & retry banners
     document.body.addEventListener("htmx:beforeSwap", (evt) => {
       const status = evt.detail?.xhr?.status;
-      if (status === 400 || status === 403 || status === 429) {
+      if (
+        status === 400 ||
+        status === 403 ||
+        status === 404 ||
+        status === 429 ||
+        status === 503
+      ) {
         evt.detail.shouldSwap = true;
         evt.detail.isError = false;
       }
@@ -768,6 +957,7 @@
     document.body.addEventListener("htmx:afterSwap", (evt) => {
       const target = evt.detail?.target || document;
       renderMath(target);
+      hydrateLocalImportBoxes(target);
 
       const activeCard = target.querySelector
         ? target.querySelector("#active-puzzle-card") ||
@@ -793,19 +983,21 @@
       if (hintCards.length > hintsUsedOnActive) {
         document.querySelectorAll("#hints-area .alert-banner").forEach((el) => el.remove());
         hintsUsedOnActive = hintCards.length;
-        const card = document.getElementById("active-puzzle-card");
-        if (card?.dataset.puzzleId) {
-          const state = loadState();
-          const entry = ensureHistoryEntry(state, card.dataset.puzzleId);
-          entry.hints = Array.from(hintCards).map((el) => el.querySelector("p")?.textContent || "");
-          saveState(state);
+        if (!IS_AUTHENTICATED) {
+          const card = document.getElementById("active-puzzle-card");
+          if (card?.dataset.puzzleId) {
+            const state = loadState();
+            const entry = ensureHistoryEntry(state, card.dataset.puzzleId);
+            entry.hints = Array.from(hintCards).map((el) => el.querySelector("p")?.textContent || "");
+            saveState(state);
+          }
         }
       }
       syncHintButtonState();
 
-      // Record newly added coaching turn
+      // Record newly added coaching turn (guest localStorage only)
       const turnEntries = document.querySelectorAll("#coaching-thread .turn-entry");
-      if (turnEntries.length > 0) {
+      if (turnEntries.length > 0 && !IS_AUTHENTICATED) {
         const card = document.getElementById("active-puzzle-card");
         if (card?.dataset.puzzleId) {
           const state = loadState();
@@ -828,22 +1020,24 @@
         handleResolutionMounted(resCard);
       }
 
-      // Revert Elo penalty if user reported a broken puzzle
+      // Revert Elo penalty if guest reported a broken puzzle (authenticated refund is server-side OOB)
       const reportedEl = document.querySelector('[data-reported="1"]');
       if (reportedEl && reportedEl.dataset.reverted !== "1") {
         reportedEl.dataset.reverted = "1";
-        const card = document.getElementById("active-puzzle-card");
-        if (card?.dataset.puzzleId) {
-          const state = loadState();
-          const entry = state.puzzleHistory[card.dataset.puzzleId];
-          if (entry && !entry.reported) {
-            entry.reported = true;
-            if (entry.isRated && entry.eloDelta < 0) {
-              state.rating = Math.max(DEFAULT_RATING, state.rating - entry.eloDelta);
-              entry.eloDelta = 0;
+        if (!IS_AUTHENTICATED) {
+          const card = document.getElementById("active-puzzle-card");
+          if (card?.dataset.puzzleId) {
+            const state = loadState();
+            const entry = state.puzzleHistory[card.dataset.puzzleId];
+            if (entry && !entry.reported) {
+              entry.reported = true;
+              if (entry.isRated && entry.eloDelta < 0) {
+                state.rating = Math.max(DEFAULT_RATING, state.rating - entry.eloDelta);
+                entry.eloDelta = 0;
+              }
+              saveState(state);
+              syncHeaderStats();
             }
-            saveState(state);
-            syncHeaderStats();
           }
         }
       }
@@ -857,6 +1051,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    initServerPackProgress();
     resumeFirstUnsolvedPackSlotIfDefaultUrl();
     syncHeaderStats();
     renderMath(document.body);
@@ -866,6 +1061,7 @@
     setupHtmxLifecycle();
     restoreSavedSharedPuzzleIfPresent();
     updatePackUi();
+    hydrateLocalImportBoxes(document);
     registerPwa();
   });
 })();
