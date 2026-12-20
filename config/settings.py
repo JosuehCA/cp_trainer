@@ -76,24 +76,49 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
-if DATABASE_URL:
-    DATABASES = {
-        "default": dj_database_url.parse(
-            DATABASE_URL,
-            conn_max_age=0,
-            ssl_require=not DEBUG,
-        )
-    }
-    # Compatible with Supabase Supavisor transaction pooler
-    DATABASES["default"].setdefault("DISABLE_SERVER_SIDE_CURSORS", True)
-else:
-    DATABASES = {
-        "default": {
+def _env_positive_int(name: str, default: int, *, minimum: int = 1) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+def _build_database_config(database_url: str, *, debug: bool) -> dict:
+    cleaned_url = (database_url or "").strip()
+    if not cleaned_url:
+        return {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",
         }
-    }
+
+    # Django's psycopg3 pool requires CONN_MAX_AGE=0; CONN_HEALTH_CHECKS recovers
+    # cleanly from Supavisor/Cloud Run idle socket drops, and disabling server-side
+    # cursors keeps compatibility with Supabase Supavisor Transaction Pooler (6543).
+    db_config = dj_database_url.parse(
+        cleaned_url,
+        conn_max_age=0,
+        conn_health_checks=True,
+        disable_server_side_cursors=True,
+        ssl_require=not debug,
+    )
+    if db_config.get("ENGINE") == "django.db.backends.postgresql":
+        options = dict(db_config.get("OPTIONS") or {})
+        options["pool"] = {
+            "min_size": 0,
+            "max_size": _env_positive_int("DB_POOL_MAX_SIZE", 6, minimum=1),
+            "max_idle": _env_positive_int("DB_POOL_MAX_IDLE", 60, minimum=10),
+            "max_lifetime": _env_positive_int("DB_POOL_MAX_LIFETIME", 300, minimum=30),
+            "timeout": 10,
+        }
+        db_config["OPTIONS"] = options
+    return db_config
+
+
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+DATABASES = {"default": _build_database_config(DATABASE_URL, debug=DEBUG)}
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
