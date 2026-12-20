@@ -9,6 +9,8 @@ from django.test.utils import CaptureQueriesContext
 from accounts.models import SiteControl
 from club_admin.services import get_system_health_snapshot
 from config.settings import _build_database_config
+from trainer.ai.provider import FakeLLMProvider
+from trainer.ai.schemas import CoachReplySchema
 from trainer.models import DailyAIUsage, Pack, Puzzle
 from trainer.services import publish_pack
 
@@ -159,3 +161,110 @@ def test_club_users_list_defers_seen_source_ids_and_password_columns(
     assert len(list_queries) == 1
     assert "seen_source_ids" not in list_queries[0]
     assert '"password"' not in list_queries[0]
+
+
+def test_rated_puzzle_draw_skips_topics_column_and_source_rejoin_on_cache_hit(
+    client, db, trainee_user, make_source_problem
+):
+    src = make_source_problem(
+        external_id="cf:850PERF",
+        raw_difficulty=850,
+        normalized_difficulty=850,
+        topics=["greedy", "math"],
+    )
+    # Pre-warm memoized Puzzle row so we verify the cache-hit path cleanly
+    Puzzle.objects.create(source_problem=src, prompt_version="v4", brief=src.title)
+
+    client.force_login(trainee_user)
+    with CaptureQueriesContext(connection) as ctx:
+        resp = client.post("/api/puzzles/next", {"mode": "rated", "platform": "both"})
+    assert resp.status_code == 200
+
+    # Candidate ID query in Rated mode must NOT pull the topics JSON column
+    candidate_queries = [
+        q["sql"]
+        for q in ctx
+        if 'FROM "trainer_sourceproblem"' in q["sql"] and "EXISTS" in q["sql"]
+    ]
+    assert len(candidate_queries) == 1
+    assert '"topics"' not in candidate_queries[0]
+
+    # Memoized Puzzle lookup must NOT re-JOIN trainer_sourceproblem
+    puzzle_lookup_queries = [
+        q["sql"]
+        for q in ctx
+        if 'FROM "trainer_puzzle"' in q["sql"] and "ORDER BY" in q["sql"]
+    ]
+    assert len(puzzle_lookup_queries) == 1
+    assert "JOIN" not in puzzle_lookup_queries[0]
+
+
+def test_api_me_history_skips_redundant_user_refresh_query(client, db, trainee_user):
+    client.force_login(trainee_user)
+    with CaptureQueriesContext(connection) as ctx:
+        resp = client.get("/api/me/history")
+    assert resp.status_code == 200
+    # Exactly 2 queries: AuthenticationMiddleware user lookup + UserPuzzleProgress list
+    assert len(ctx) == 2
+    user_queries = [q for q in ctx if 'FROM "accounts_user"' in q["sql"]]
+    assert len(user_queries) == 1
+
+
+def test_cached_hint_and_reveal_and_submit_eliminate_duplicate_db_round_trips(
+    client, db, trainee_user, make_source_problem, monkeypatch
+):
+    SiteControl.get_solo()
+    src = make_source_problem(external_id="cf:1200PERF", raw_difficulty=1200, normalized_difficulty=1200)
+    puzzle = Puzzle.objects.create(
+        source_problem=src,
+        prompt_version="v4",
+        brief=src.title,
+        hints=["Hint one", "Hint two"],
+        takeaway="Cached greedy takeaway.",
+        topics=["greedy"],
+    )
+
+    client.force_login(trainee_user)
+
+    # Cached Hint: single Puzzle lookup (no duplicate Puzzle query, no SourceProblem JOIN,
+    # and lazy request.user isn't even queried on a cache hit!)
+    with CaptureQueriesContext(connection) as hint_ctx:
+        hint_resp = client.post(f"/api/puzzles/{puzzle.id}/hint", {"hint_index": "1"})
+    assert hint_resp.status_code == 200
+    assert "Hint one" in hint_resp.content.decode("utf-8")
+    assert len(hint_ctx) == 1
+    assert "JOIN" not in hint_ctx[0]["sql"]
+
+    # Cached Reveal: single Puzzle JOIN SourceProblem lookup (not double-fetched in view + service + progress!)
+    with CaptureQueriesContext(connection) as reveal_ctx:
+        reveal_resp = client.post(
+            f"/api/puzzles/{puzzle.id}/reveal",
+            {"blind_mode": "0", "is_rated": "0", "hints_used": "1"},
+        )
+    assert reveal_resp.status_code == 200
+    assert "Cached greedy takeaway." in reveal_resp.content.decode("utf-8")
+    puzzle_selects = [q for q in reveal_ctx if 'FROM "trainer_puzzle"' in q["sql"]]
+    assert len(puzzle_selects) == 1
+
+    # Submit attempt: SiteControl queried once (not duplicated by submit_attempt!)
+    provider = FakeLLMProvider(
+        coach_factory=lambda _: CoachReplySchema(
+            status="partial", feedback="Check edge case N=1.", missed_aspect="edge_case"
+        )
+    )
+    monkeypatch.setattr("trainer.views.get_default_provider", lambda: provider)
+    with CaptureQueriesContext(connection) as submit_ctx:
+        submit_resp = client.post(
+            f"/api/puzzles/{puzzle.id}/attempt",
+            {
+                "answer": "Sort and greedily pick smallest.",
+                "attempt_number": "1",
+                "history": "[]",
+                "blind_mode": "0",
+                "is_rated": "0",
+                "hints_used": "0",
+            },
+        )
+    assert submit_resp.status_code == 200
+    site_control_queries = [q for q in submit_ctx if "accounts_sitecontrol" in q["sql"]]
+    assert len(site_control_queries) == 1

@@ -92,6 +92,7 @@ def record_user_puzzle_resolution(
     attempt_number: int,
     hints_used: int,
     is_rated: bool,
+    puzzle: Puzzle | None = None,
 ) -> ResolutionSyncDTO:
     normalized_outcome = (
         outcome_kind if outcome_kind in VALID_OUTCOMES else UserPuzzleProgress.Outcome.REVEALED
@@ -101,9 +102,13 @@ def record_user_puzzle_resolution(
 
     with transaction.atomic():
         user = User.objects.select_for_update().get(pk=user_id)
-        puzzle = Puzzle.objects.select_related("source_problem").get(pk=puzzle_id)
+        active_puzzle = (
+            puzzle
+            if puzzle is not None
+            else Puzzle.objects.select_related("source_problem").get(pk=puzzle_id)
+        )
 
-        existing = UserPuzzleProgress.objects.filter(user=user, puzzle=puzzle).first()
+        existing = UserPuzzleProgress.objects.filter(user=user, puzzle=active_puzzle).first()
         if existing is not None:
             return ResolutionSyncDTO(
                 elo_delta=0,
@@ -122,7 +127,7 @@ def record_user_puzzle_resolution(
         if is_rated:
             raw_delta = compute_elo_delta(
                 user.elo_rating,
-                puzzle.source_problem.normalized_difficulty,
+                active_puzzle.source_problem.normalized_difficulty,
                 normalized_outcome,
                 clamped_attempt,
                 clamped_hints,
@@ -134,14 +139,14 @@ def record_user_puzzle_resolution(
                 user.elo_rating = next_rating
                 update_fields.append("elo_rating")
 
-        updated_seen = _append_seen_source(user.seen_source_ids, puzzle.source_problem_id)
+        updated_seen = _append_seen_source(user.seen_source_ids, active_puzzle.source_problem_id)
         if updated_seen != (user.seen_source_ids or []):
             user.seen_source_ids = updated_seen
             update_fields.append("seen_source_ids")
 
         UserPuzzleProgress.objects.create(
             user=user,
-            puzzle=puzzle,
+            puzzle=active_puzzle,
             outcome_kind=normalized_outcome,
             attempt_number=clamped_attempt,
             hints_used=clamped_hints,

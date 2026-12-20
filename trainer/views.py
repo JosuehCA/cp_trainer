@@ -41,8 +41,8 @@ from trainer.services import (
     get_hint,
     get_pack_view,
     get_public_puzzle,
-    has_cached_hint,
-    has_cached_takeaway,
+    get_puzzle_for_hint,
+    get_puzzle_with_source,
     report_puzzle,
     reveal_puzzle,
     submit_attempt,
@@ -264,7 +264,9 @@ def api_next_puzzle(request: HttpRequest) -> HttpResponse:
         )
         return _attach_client_cookie(response, token, created)
 
-    if request.user.is_authenticated:
+    if request.user.is_authenticated and puzzle.source_problem_id not in (
+        request.user.seen_source_ids or []
+    ):
         record_user_seen_source(request.user.pk, puzzle.source_problem_id)
 
     response = render(
@@ -371,6 +373,7 @@ def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
             user_answer=draft_answer,
             attempt_number=attempt_number,
             provider=get_default_provider(),
+            check_daily_budget=False,
         )
     except PuzzleNotFoundError as exc:
         raise Http404(str(exc)) from exc
@@ -454,13 +457,16 @@ def api_submit_attempt(request: HttpRequest, puzzle_id: str) -> HttpResponse:
 def api_get_hint(request: HttpRequest, puzzle_id: str) -> HttpResponse:
     token, created = get_or_create_client_token(request)
     hint_index = parse_int(request.POST.get("hint_index"), 1) or 1
+    if hint_index not in (1, 2):
+        return _attach_client_cookie(
+            HttpResponse("hint_index must be 1 or 2.", status=400), token, created
+        )
     try:
-        cached = has_cached_hint(puzzle_id, hint_index)
+        puzzle = get_puzzle_for_hint(puzzle_id)
     except PuzzleNotFoundError as exc:
         raise Http404(str(exc)) from exc
-    except ValueError as exc:
-        return _attach_client_cookie(HttpResponse(str(exc), status=400), token, created)
 
+    cached = len(puzzle.hints or []) >= hint_index
     if not cached:
         decision = check_ai_request_allowed(
             token,
@@ -488,6 +494,8 @@ def api_get_hint(request: HttpRequest, puzzle_id: str) -> HttpResponse:
             puzzle_id,
             hint_index,
             provider=None if cached else get_default_provider(),
+            puzzle=puzzle,
+            check_daily_budget=False,
         )
     except PuzzleNotFoundError as exc:
         raise Http404(str(exc)) from exc
@@ -524,10 +532,11 @@ def api_reveal_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
     is_rated = parse_bool(request.POST.get("is_rated"))
     hints_used = max(0, min(parse_int(request.POST.get("hints_used"), 0) or 0, 2))
     try:
-        cached = has_cached_takeaway(puzzle_id)
+        puzzle = get_puzzle_with_source(puzzle_id)
     except PuzzleNotFoundError as exc:
         raise Http404(str(exc)) from exc
 
+    cached = bool((puzzle.takeaway or "").strip())
     if not cached:
         decision = check_ai_request_allowed(
             token,
@@ -554,6 +563,8 @@ def api_reveal_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
         resolution = reveal_puzzle(
             puzzle_id,
             provider=None if cached else get_default_provider(),
+            puzzle=puzzle,
+            check_daily_budget=False,
         )
     except PuzzleNotFoundError as exc:
         raise Http404(str(exc)) from exc
@@ -577,6 +588,7 @@ def api_reveal_puzzle(request: HttpRequest, puzzle_id: str) -> HttpResponse:
             attempt_number=0,
             hints_used=hints_used,
             is_rated=is_rated,
+            puzzle=puzzle,
         )
 
     resp = render(
@@ -627,8 +639,10 @@ def _render_history_dialog_body(
     request: HttpRequest,
     *,
     include_nav_oob: bool = False,
+    refresh_user: bool = False,
 ) -> HttpResponse:
-    request.user.refresh_from_db(fields=["elo_rating", "total_solved", "seen_source_ids"])
+    if refresh_user:
+        request.user.refresh_from_db(fields=["elo_rating", "total_solved", "seen_source_ids"])
     return render(
         request,
         "trainer/partials/history_dialog_body.html",
@@ -646,21 +660,21 @@ def _render_history_dialog_body(
 @api_login_required()
 @require_GET
 def api_me_history(request: HttpRequest) -> HttpResponse:
-    return _render_history_dialog_body(request, include_nav_oob=False)
+    return _render_history_dialog_body(request, include_nav_oob=False, refresh_user=False)
 
 
 @api_login_required()
 @require_POST
 def api_me_reset_rating(request: HttpRequest) -> HttpResponse:
     reset_user_rating(request.user.pk)
-    return _render_history_dialog_body(request, include_nav_oob=True)
+    return _render_history_dialog_body(request, include_nav_oob=True, refresh_user=True)
 
 
 @api_login_required()
 @require_POST
 def api_me_clear_seen(request: HttpRequest) -> HttpResponse:
     clear_user_seen_sources(request.user.pk)
-    return _render_history_dialog_body(request, include_nav_oob=False)
+    return _render_history_dialog_body(request, include_nav_oob=False, refresh_user=True)
 
 
 @api_login_required(json_response=True)

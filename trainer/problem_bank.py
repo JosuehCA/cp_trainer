@@ -172,8 +172,11 @@ def _pick_from_qs(
     rng: random.Random,
 ) -> tuple[int | None, bool]:
     """Return (picked_id, had_matching_before_exclusions)."""
-    all_rows = list(qs.values_list("id", "topics"))
-    matching_ids = _filter_by_topics(all_rows, topics)
+    if not topics:
+        matching_ids = list(qs.values_list("id", flat=True))
+    else:
+        all_rows = list(qs.values_list("id", "topics"))
+        matching_ids = _filter_by_topics(all_rows, topics)
     if not matching_ids:
         return None, False
     unseen_ids = [pk for pk in matching_ids if pk not in exclude_source_ids]
@@ -223,8 +226,11 @@ def _eligible_practice_ids(
     filtered_qs = _apply_practice_band_filter(base_qs, filters)
     topics = filters.effective_topics
 
-    all_rows = list(filtered_qs.values_list("id", "topics"))
-    matching_ids = _filter_by_topics(all_rows, topics)
+    if not topics:
+        matching_ids = list(filtered_qs.values_list("id", flat=True))
+    else:
+        all_rows = list(filtered_qs.values_list("id", "topics"))
+        matching_ids = _filter_by_topics(all_rows, topics)
     if not matching_ids:
         return [], False, topics
     unseen_ids = [pk for pk in matching_ids if pk not in filters.exclude_source_ids]

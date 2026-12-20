@@ -176,8 +176,7 @@ def _get_or_create_puzzle_for_source(
     prompt_version: str,
 ) -> tuple[Puzzle, bool]:
     cached = (
-        Puzzle.objects.select_related("source_problem")
-        .filter(
+        Puzzle.objects.filter(
             source_problem=source,
             prompt_version=prompt_version,
             is_flagged=False,
@@ -186,6 +185,7 @@ def _get_or_create_puzzle_for_source(
         .first()
     )
     if cached is not None:
+        cached.source_problem = source
         return cached, True
 
     puzzle = Puzzle.objects.create(
@@ -261,6 +261,20 @@ def get_public_puzzle(
     return _to_public_dto(puzzle, blind_mode=blind_mode, is_rated=is_rated)
 
 
+def get_puzzle_for_hint(puzzle_id: str) -> Puzzle:
+    puzzle = Puzzle.objects.filter(pk=puzzle_id).first()
+    if puzzle is None:
+        raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
+    return puzzle
+
+
+def get_puzzle_with_source(puzzle_id: str) -> Puzzle:
+    puzzle = Puzzle.objects.select_related("source_problem").filter(pk=puzzle_id).first()
+    if puzzle is None:
+        raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
+    return puzzle
+
+
 def has_cached_hint(puzzle_id: str, hint_index: int) -> bool:
     if hint_index not in (1, 2):
         raise ValueError("hint_index must be 1 or 2.")
@@ -284,6 +298,7 @@ def submit_attempt(
     user_answer: str,
     attempt_number: int,
     provider: LLMProvider,
+    check_daily_budget: bool = True,
 ) -> AttemptResultDTO:
     if not (1 <= attempt_number <= MAX_ATTEMPTS):
         raise ValueError(f"attempt_number must be between 1 and {MAX_ATTEMPTS}.")
@@ -307,7 +322,8 @@ def submit_attempt(
 
     needs_takeaway = not bool((puzzle.takeaway or "").strip())
 
-    _ensure_within_daily_budget()
+    if check_daily_budget:
+        _ensure_within_daily_budget()
     reply = evaluate_coaching_turn(
         puzzle=puzzle,
         history=sanitized_history,
@@ -356,26 +372,27 @@ def get_hint(
     hint_index: int,
     *,
     provider: LLMProvider | None = None,
+    puzzle: Puzzle | None = None,
+    check_daily_budget: bool = True,
 ) -> str:
     if hint_index not in (1, 2):
         raise ValueError("hint_index must be 1 or 2.")
-    puzzle = Puzzle.objects.select_related("source_problem").filter(pk=puzzle_id).first()
-    if puzzle is None:
-        raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
+    active_puzzle = puzzle if puzzle is not None else get_puzzle_for_hint(puzzle_id)
 
-    hints = puzzle.hints or []
+    hints = active_puzzle.hints or []
     if len(hints) >= hint_index:
         return str(hints[hint_index - 1])
 
     if provider is None:
         raise ValueError("provider is required to generate uncached hints.")
 
-    _ensure_within_daily_budget()
-    generated = generate_hints_from_source(puzzle.source_problem, provider)
+    if check_daily_budget:
+        _ensure_within_daily_budget()
+    generated = generate_hints_from_source(active_puzzle.source_problem, provider)
     _record_ai_usage("generation")
 
     with transaction.atomic():
-        locked = Puzzle.objects.select_for_update().get(pk=puzzle.pk)
+        locked = Puzzle.objects.select_for_update().get(pk=active_puzzle.pk)
         if len(locked.hints or []) < DEFAULT_HINT_COUNT:
             locked.hints = list(generated.hints)
             locked.save(update_fields=["hints"])
@@ -386,26 +403,27 @@ def reveal_puzzle(
     puzzle_id: str,
     *,
     provider: LLMProvider | None = None,
+    puzzle: Puzzle | None = None,
+    check_daily_budget: bool = True,
 ) -> ResolutionDTO:
-    puzzle = Puzzle.objects.select_related("source_problem").filter(pk=puzzle_id).first()
-    if puzzle is None:
-        raise PuzzleNotFoundError(f"Puzzle '{puzzle_id}' not found.")
+    active_puzzle = puzzle if puzzle is not None else get_puzzle_with_source(puzzle_id)
 
-    if (puzzle.takeaway or "").strip():
-        return _to_resolution_dto(puzzle)
+    if (active_puzzle.takeaway or "").strip():
+        return _to_resolution_dto(active_puzzle)
 
     if provider is None:
         raise ValueError("provider is required to generate an uncached takeaway.")
 
-    _ensure_within_daily_budget()
-    generated = generate_takeaway_from_source(puzzle.source_problem, provider)
+    if check_daily_budget:
+        _ensure_within_daily_budget()
+    generated = generate_takeaway_from_source(active_puzzle.source_problem, provider)
     _record_ai_usage("generation")
-    puzzle = _cache_takeaway_and_topics(
-        puzzle,
+    active_puzzle = _cache_takeaway_and_topics(
+        active_puzzle,
         takeaway=generated.takeaway,
         topics=generated.topics,
     )
-    return _to_resolution_dto(puzzle)
+    return _to_resolution_dto(active_puzzle)
 
 
 def report_puzzle(puzzle_id: str, reason: str) -> None:
