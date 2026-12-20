@@ -29,7 +29,7 @@
       <span>Restored your synced progress.</span>
       <a href="{{ replay_fresh_url }}" class="btn-ghost btn-sm" id="replay-fresh-btn">Replay fresh</a>
     </div>
-  {% else %}
+  {% elif not request.user.is_authenticated %}
     <div id="restored-history-banner" class="restored-banner" hidden>
       <span>Restored your saved progress on this device.</span>
       <button type="button" class="btn-ghost btn-sm" id="replay-fresh-btn">Replay fresh</button>

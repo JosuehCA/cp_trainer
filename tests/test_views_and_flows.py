@@ -1121,3 +1121,25 @@ def test_streaks_feature_is_removed_from_ui_css_and_client_js(client, db):
     match = re.search(r"\.stats-grid\s*\{([^}]*)\}", css)
     assert match is not None
     assert "grid-template-columns: repeat(2, 1fr)" in match.group(1)
+
+
+def test_hidden_attribute_css_overrides_flex_and_auth_fresh_puzzle_omits_guest_restore_banner(
+    client, db, approved_trainee_user, make_source_problem
+):
+    css = (
+        Path(__file__).resolve().parent.parent
+        / "trainer"
+        / "static"
+        / "trainer"
+        / "css"
+        / "app.css"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"\[hidden\]\s*\{([^}]*)\}", css)
+    assert match is not None, "Missing [hidden] CSS rule to override display: flex/grid"
+    assert "display: none !important" in match.group(1)
+
+    make_source_problem(external_id="cf:1200HID", raw_difficulty=1200, normalized_difficulty=1200)
+    client.force_login(approved_trainee_user)
+    resp = client.post("/api/puzzles/next", {"mode": "practice", "band": "all"})
+    assert resp.status_code == 200
+    assert "Restored your saved progress on this device." not in resp.content.decode("utf-8")
